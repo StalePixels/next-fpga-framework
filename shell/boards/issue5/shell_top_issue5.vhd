@@ -3,11 +3,15 @@
 --
 -- Board top for the ZX Spectrum Next KS3 (Issue 5), xc7a35t.
 --
--- Ports and pin names follow the upstream zxnext_top_issue5. Only the pins
--- the shell uses are ports here; the rest stay unused.
+-- Ports and pin names follow the upstream zxnext_top_issue5. Every
+-- output and bidirectional pin is a port, driven from the inner shell's
+-- board_out_t (shell_pins_pkg); input pins are ports once the shell reads
+-- them, and bidirectional pins the shell never releases (bus_rd_n_io) are
+-- outputs. Cores never see pins.
 --
--- Reboot to flash slot 0 uses the upstream flashboot_256 (ICAPE2), on the
--- shell clock.
+-- Reboot to flash slot 0 uses the upstream flashboot_256 (ICAPE2).
+-- flashboot runs on the shell clock. HDMI uses the upstream Artix-7
+-- serialiser (ODDR on the serialiser clock).
 --
 -- VGA on Issue 5 goes through an ADV7125 DAC with 8 bits per channel. Each
 -- rgb pin carries two bits per video clock: bit N on the rising edge and bit
@@ -28,27 +32,93 @@ use unisim.vcomponents.all;
 
 use work.core_build_pkg.all;
 use work.shell_clocks_pkg.all;
+use work.shell_pins_pkg.all;
 
 entity shell_top_issue5 is
    port (
-      clock_50_i    : in  std_logic;
-      btn_reset_n_i : in  std_logic;
+      clock_50_i        : in     std_logic;
+      btn_reset_n_i     : in     std_logic;
 
-      rgb_r_o       : out std_logic_vector(3 downto 0);
-      rgb_g_o       : out std_logic_vector(3 downto 0);
-      rgb_b_o       : out std_logic_vector(3 downto 0);
-      hsync_o       : out std_logic;
-      vsync_o       : out std_logic;
-      vgaclk_o      : out std_logic;
-      vgaclkn_o     : out std_logic
+      -- VGA
+      rgb_r_o           : out    std_logic_vector(3 downto 0);
+      rgb_g_o           : out    std_logic_vector(3 downto 0);
+      rgb_b_o           : out    std_logic_vector(3 downto 0);
+      hsync_o           : out    std_logic;
+      vsync_o           : out    std_logic;
+      vgaclk_o          : out    std_logic;
+      vgaclkn_o         : out    std_logic;
+
+      -- HDMI
+      hdmi_p_o          : out    std_logic_vector(3 downto 0);
+      hdmi_n_o          : out    std_logic_vector(3 downto 0);
+
+      -- the other output and bidirectional pins
+      ram_addr_o        : out    std_logic_vector(20 downto 0);
+      ram_data_io       : inout  std_logic_vector(15 downto 0);
+      ram_lb_n_o        : out    std_logic;
+      ram_ub_n_o        : out    std_logic;
+      ram_oe_n_o        : out    std_logic;
+      ram_we_n_o        : out    std_logic;
+      ram_cs_n_o        : out    std_logic;
+      ps2_clk_io        : inout  std_logic;
+      ps2_data_io       : inout  std_logic;
+      ps2_pin6_io       : inout  std_logic;
+      ps2_pin2_io       : inout  std_logic;
+      sd_cs0_n_o        : out    std_logic;
+      sd_cs1_n_o        : out    std_logic;
+      sd_sclk_o         : out    std_logic;
+      sd_mosi_o         : out    std_logic;
+      flash_cs_n_o      : out    std_logic;
+      flash_sclk_o      : out    std_logic;
+      flash_mosi_o      : out    std_logic;
+      flash_wp_o        : out    std_logic;
+      flash_hold_o      : out    std_logic;
+      joyp7_o           : out    std_logic;
+      joysel_o          : out    std_logic;
+      audioext_l_o      : out    std_logic;
+      audioext_r_o      : out    std_logic;
+      audioint_o        : out    std_logic;
+      mic_port_o        : out    std_logic;
+      keyb_row_o        : out    std_logic_vector( 7 downto 0);
+      bus_rst_n_io      : inout  std_logic;
+      bus_clk35_o       : out    std_logic;
+      bus_addr_o        : out    std_logic_vector(15 downto 0);
+      bus_data_io       : inout  std_logic_vector( 7 downto 0);
+      bus_int_n_o       : out    std_logic;
+      bus_ramcs_io      : inout  std_logic;
+      bus_halt_n_o      : out    std_logic;
+      bus_iorq_n_o      : out    std_logic;
+      bus_m1_n_o        : out    std_logic;
+      bus_mreq_n_o      : out    std_logic;
+      bus_rd_n_io       : out    std_logic;   -- driven, not read
+      bus_wr_n_o        : out    std_logic;
+      bus_rfsh_n_o      : out    std_logic;
+      bus_busack_n_o    : out    std_logic;
+      bus_y_o           : out    std_logic;
+      bus_p3_mtr_n_o    : out    std_logic;
+      bus_p3_drd_n_o    : out    std_logic;
+      bus_p3_dwr_n_o    : out    std_logic;
+      i2c_scl_io        : inout  std_logic;
+      i2c_sda_io        : inout  std_logic;
+      esp_gpio0_io      : inout  std_logic;
+      esp_gpio2_io      : inout  std_logic;
+      esp_tx_o          : out    std_logic;
+      esp_cts_n_o       : out    std_logic;
+      accel_io          : inout  std_logic_vector(27 downto 0);
+      adc_control_o     : out    std_logic;
+      extras_o          : out    std_logic;
+      extras_2_io       : inout  std_logic;
+      extras_3_io       : inout  std_logic
    );
 end entity;
 
 architecture rtl of shell_top_issue5 is
 
    signal clk_core    : std_logic_vector(CORE_CLOCKS - 1 downto 0);
-   signal clk_video   : std_logic;
    signal clk_shell   : std_logic;
+   signal clk_hdmi    : std_logic;
+   signal clk_tmds    : std_logic;
+   signal clk_video   : std_logic;
    signal clk_vga_dac : std_logic;
    signal locked      : std_logic;
    signal shell_reset : std_logic;
@@ -66,6 +136,11 @@ architecture rtl of shell_top_issue5 is
    signal rgb_g8      : std_logic_vector(7 downto 0) := (others => '0');
    signal rgb_b8      : std_logic_vector(7 downto 0) := (others => '0');
 
+   signal tmds_r      : std_logic_vector(9 downto 0);
+   signal tmds_g      : std_logic_vector(9 downto 0);
+   signal tmds_b      : std_logic_vector(9 downto 0);
+   signal board       : board_out_t;
+
 begin
 
    clocks : entity work.shell_clocks
@@ -74,16 +149,17 @@ begin
       clk_core_o    => clk_core,
       clk_shell_o   => clk_shell,
       clk_vga_dac_o => clk_vga_dac,
+      clk_hdmi_o    => clk_hdmi,
+      clk_tmds_o    => clk_tmds,
       locked_o      => locked
    );
-
-   clk_video <= clk_core(0);
 
    main : entity work.shell_main
    generic map (SHELL_CLK_HZ => SHELL_CLOCK_HZ)
    port map (
       i_clk_core    => clk_core,
       i_clk_shell   => clk_shell,
+      i_clk_hdmi    => clk_hdmi,
       i_locked      => locked,
       i_btn_reset_n => btn_reset_n_i,
       o_shell_reset => shell_reset,
@@ -92,7 +168,11 @@ begin
       o_vga_g       => vga_g,
       o_vga_b       => vga_b,
       o_vga_hsync_n => vga_hsync_n,
-      o_vga_vsync_n => vga_vsync_n
+      o_vga_vsync_n => vga_vsync_n,
+      o_tmds_r      => tmds_r,
+      o_tmds_g      => tmds_g,
+      o_tmds_b      => tmds_b,
+      o_board       => board
    );
 
    fpga_config : entity work.flashboot_256
@@ -102,6 +182,8 @@ begin
       i_start  => reboot,
       i_coreid => "0000"     -- slot 0, the anti-brick core
    );
+
+   clk_video <= clk_core(0);
 
    -- syncs: one extra register for the DAC's pipeline delay
 
@@ -156,5 +238,80 @@ begin
       port map (Q => rgb_b_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_b8(i), D2 => rgb_b8(i + 4), R => '0', S => '0');
 
    end generate;
+
+   -- HDMI serialiser
+   hdmi_out : entity work.hdmi_out_xilinx_a7
+   port map (
+      clock_pixel_i  => clk_hdmi,
+      clock_tdms_i   => clk_tmds,
+      clock_tdms_n_i => '0',
+      red_i          => tmds_r,
+      green_i        => tmds_g,
+      blue_i         => tmds_b,
+      tmds_out_p     => hdmi_p_o,
+      tmds_out_n     => hdmi_n_o
+   );
+
+   -- other pins
+   ram_addr_o     <= board.ram_addr;
+   ram_data_io    <= board.ram_data_o when board.ram_data_oe = '1' else (others => 'Z');
+   ram_lb_n_o     <= board.ram_lb_n;
+   ram_ub_n_o     <= board.ram_ub_n;
+   ram_oe_n_o     <= board.ram_oe_n;
+   ram_we_n_o     <= board.ram_we_n;
+   ram_cs_n_o     <= board.ram_ce_n(0);
+   ps2_clk_io     <= board.ps2_clk_o when board.ps2_clk_oe = '1' else 'Z';
+   ps2_data_io    <= board.ps2_data_o when board.ps2_data_oe = '1' else 'Z';
+   ps2_pin6_io    <= board.ps2_pin6_o when board.ps2_pin6_oe = '1' else 'Z';
+   ps2_pin2_io    <= board.ps2_pin2_o when board.ps2_pin2_oe = '1' else 'Z';
+   sd_cs0_n_o     <= board.sd_cs0_n;
+   sd_cs1_n_o     <= board.sd_cs1_n;
+   sd_sclk_o      <= board.sd_sclk;
+   sd_mosi_o      <= board.sd_mosi;
+   flash_cs_n_o   <= board.flash_cs_n;
+   flash_sclk_o   <= board.flash_sclk;
+   flash_mosi_o   <= board.flash_mosi;
+   flash_wp_o     <= board.flash_wp;
+   flash_hold_o   <= board.flash_hold;
+   joyp7_o        <= board.joyp7;
+   joysel_o       <= board.joysel;
+   audioext_l_o   <= board.audioext_l;
+   audioext_r_o   <= board.audioext_r;
+   audioint_o     <= board.audioint;
+   mic_port_o     <= board.mic_port;
+   gen_keyb_row_o : for i in 0 to 7 generate
+      keyb_row_o(i) <= board.keyb_row_o(i) when board.keyb_row_oe(i) = '1' else 'Z';
+   end generate;
+   bus_rst_n_io   <= board.bus_rst_n_o when board.bus_rst_n_oe = '1' else 'Z';
+   bus_clk35_o    <= board.bus_clk35;
+   bus_addr_o     <= board.bus_addr_o when board.bus_addr_oe = '1' else (others => 'Z');
+   bus_data_io    <= board.bus_data_o when board.bus_data_oe = '1' else (others => 'Z');
+   bus_int_n_o    <= board.bus_int_n_o when board.bus_int_n_oe = '1' else 'Z';
+   bus_ramcs_io   <= board.bus_ramcs_o when board.bus_ramcs_oe = '1' else 'Z';
+   bus_halt_n_o   <= board.bus_halt_n;
+   bus_iorq_n_o   <= board.bus_iorq_n when board.bus_ctrl_oe = '1' else 'Z';
+   bus_m1_n_o     <= board.bus_m1_n when board.bus_ctrl_oe = '1' else 'Z';
+   bus_mreq_n_o   <= board.bus_mreq_n when board.bus_ctrl_oe = '1' else 'Z';
+   bus_rd_n_io    <= board.bus_rd_n when board.bus_ctrl_oe = '1' else 'Z';
+   bus_wr_n_o     <= board.bus_wr_n when board.bus_ctrl_oe = '1' else 'Z';
+   bus_rfsh_n_o   <= board.bus_rfsh_n;
+   bus_busack_n_o <= board.bus_busack_n;
+   bus_y_o        <= board.bus_y;
+   bus_p3_mtr_n_o <= board.bus_p3_mtr_n;
+   bus_p3_drd_n_o <= board.bus_p3_drd_n;
+   bus_p3_dwr_n_o <= board.bus_p3_dwr_n;
+   i2c_scl_io     <= board.i2c_scl_o when board.i2c_scl_oe = '1' else 'Z';
+   i2c_sda_io     <= board.i2c_sda_o when board.i2c_sda_oe = '1' else 'Z';
+   esp_gpio0_io   <= board.esp_gpio0_o when board.esp_gpio0_oe = '1' else 'Z';
+   esp_gpio2_io   <= board.esp_gpio2_o when board.esp_gpio2_oe = '1' else 'Z';
+   esp_tx_o       <= board.esp_tx;
+   esp_cts_n_o    <= board.esp_cts_n;
+   gen_accel_io : for i in 0 to 27 generate
+      accel_io(i) <= board.accel_o(i) when board.accel_oe(i) = '1' else 'Z';
+   end generate;
+   adc_control_o  <= board.adc_control_o when board.adc_control_oe = '1' else 'Z';
+   extras_o       <= board.extras_o when board.extras_oe = '1' else 'Z';
+   extras_2_io    <= board.extras_2_o when board.extras_2_oe = '1' else 'Z';
+   extras_3_io    <= board.extras_3_o when board.extras_3_oe = '1' else 'Z';
 
 end architecture;

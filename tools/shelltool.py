@@ -8,13 +8,15 @@
 reads <core-dir>/core.ini and writes into <core-dir>/build/gen/:
 
     core_build_pkg.vhd      the core_build_pkg package (CORE_CLOCKS)
+    shell_video_pkg.vhd     HDMI timing and scaling for the core's video
     issueN/shell_clocks.vhd one clock module per board, from the 50 MHz input
     sources.txt             the core's HDL files, relative to <core-dir>
-    clocks.txt              the clock settings chosen for each board
+    clocks.txt              the clock and HDMI settings chosen for each board
 """
 
 import argparse
 import configparser
+import math
 import pathlib
 import sys
 
@@ -28,19 +30,45 @@ SHELL_CLOCK_HZ = 12_500_000
 # clock delayed by this much, to meet the DAC's hold time.
 VGA_DAC_DELAY_NS = 3.0
 
-# Largest accepted difference between a requested and a generated rate.
+# Largest accepted difference between a requested and a generated core or
+# shell clock rate.
 MAX_ERROR = 0.001
 
+# The HDMI pixel clock is never below the rate that makes one HDMI frame
+# last exactly one core frame, and at most this much above it. The HDMI
+# frame waits for the core frame for the difference.
+MAX_HDMI_ERROR = 0.0001
+
+# HDMI line buffer: lines held, and the widest visible line.
+HDMI_BUFFER_LINES = 4
+HDMI_BUFFER_WIDTH = 512
+
+# CEA-861 modes: (active, front porch, sync, back porch) for H and V.
+# Both have negative syncs.
+HDMI_MODES = {
+    "480p": dict(h=(720, 16, 62, 60), v=(480, 9, 6, 30)),
+    "576p": dict(h=(720, 12, 64, 68), v=(576, 5, 5, 39)),
+}
+
+# A core frame rate at or above this is 60 Hz-class (480p), below it
+# 50 Hz-class (576p).
+HDMI_60HZ_CLASS_HZ = 55.0
+
 BOARDS = {
-    # Spartan-6 -2, PLL_BASE
-    "issue2": dict(prim="PLL_BASE", vco=(400e6, 1000e6), pfd=(19e6, 375e6),
+    # Spartan-6 -2: PLL_BASE; HDMI through DCM_CLKGEN and a second PLL_BASE
+    "issue2": dict(family="spartan6", prim="PLL_BASE",
+                   vco=(400e6, 1000e6), pfd=(19e6, 375e6),
                    mult=(1, 64), div=(1, 52), odiv=(1, 128), vga_dac=False),
-    # Artix-7 -1, PLLE2_BASE
-    "issue4": dict(prim="PLLE2_BASE", vco=(800e6, 1600e6), pfd=(19e6, 450e6),
-                   mult=(2, 64), div=(1, 56), odiv=(1, 128), vga_dac=False),
-    # Artix-7 -2, PLLE2_BASE
-    "issue5": dict(prim="PLLE2_BASE", vco=(800e6, 1866e6), pfd=(19e6, 450e6),
-                   mult=(2, 64), div=(1, 56), odiv=(1, 128), vga_dac=True),
+    # Artix-7 -1: PLLE2_BASE; HDMI through MMCME2_BASE
+    "issue4": dict(family="artix7", prim="PLLE2_BASE",
+                   vco=(800e6, 1600e6), pfd=(19e6, 450e6),
+                   mult=(2, 64), div=(1, 56), odiv=(1, 128), vga_dac=False,
+                   mmcm_vco=(600e6, 1200e6)),
+    # Artix-7 -2: PLLE2_BASE; HDMI through MMCME2_BASE
+    "issue5": dict(family="artix7", prim="PLLE2_BASE",
+                   vco=(800e6, 1866e6), pfd=(19e6, 450e6),
+                   mult=(2, 64), div=(1, 56), odiv=(1, 128), vga_dac=True,
+                   mmcm_vco=(600e6, 1440e6)),
 }
 
 PLL_OUTPUTS = 6
@@ -55,6 +83,19 @@ class ToolError(Exception):
     pass
 
 
+def ini_number(path, ini, section, key, kind=float):
+    if key not in ini[section]:
+        raise ToolError(f"{path}: [{section}] has no {key}")
+    value = ini[section][key]
+    try:
+        n = kind(value)
+    except ValueError:
+        raise ToolError(f"{path}: [{section}] {key}: '{value}' is not a number")
+    if n <= 0:
+        raise ToolError(f"{path}: [{section}] {key} must be above 0")
+    return n
+
+
 def read_core(core_dir):
     path = core_dir / "core.ini"
     if not path.is_file():
@@ -62,27 +103,75 @@ def read_core(core_dir):
     ini = configparser.ConfigParser()
     ini.optionxform = str
     ini.read(path)
-    for section in ("core", "clocks", "sources"):
+    for section in ("core", "clocks", "video", "sources"):
         if section not in ini:
             raise ToolError(f"{path}: no [{section}] section")
     clocks = []
-    for name, value in ini["clocks"].items():
-        try:
-            mhz = float(value)
-        except ValueError:
-            raise ToolError(f"{path}: clock {name}: '{value}' is not a number")
-        if mhz <= 0:
-            raise ToolError(f"{path}: clock {name}: rate must be above 0")
+    for name in ini["clocks"]:
+        mhz = ini_number(path, ini, "clocks", name)
         clocks.append((name, round(mhz * 1e6)))
     if not clocks:
         raise ToolError(f"{path}: [clocks] lists no clocks")
+    video = dict(pixel_rate=ini_number(path, ini, "video", "pixel_rate") * 1e6)
+    for key in ("h_total", "v_total", "h_visible", "v_visible"):
+        video[key] = ini_number(path, ini, "video", key, int)
+    if video["h_visible"] > video["h_total"] or video["v_visible"] > video["v_total"]:
+        raise ToolError(f"{path}: [video] visible size is larger than the total")
     files = ini["sources"].get("files", "").split()
     if not files:
         raise ToolError(f"{path}: [sources] lists no files")
     for f in files:
         if not (core_dir / f).is_file():
             raise ToolError(f"{path}: source file {f} not found")
-    return clocks, files
+    return clocks, video, files
+
+
+def plan_video(video, clk0_hz):
+    """HDMI mode, scaling and frame lock for the core's video timing."""
+    ce_period = clk0_hz / video["pixel_rate"]
+    if abs(ce_period - round(ce_period)) > 1e-9 or round(ce_period) < 2:
+        raise ToolError("[video] pixel_rate must divide the first clock by a whole "
+                        "number of 2 or more: ce_pix pulses once every that many "
+                        "clocks")
+    frame_hz = video["pixel_rate"] / (video["h_total"] * video["v_total"])
+    mode = "480p" if frame_hz >= HDMI_60HZ_CLASS_HZ else "576p"
+    h, v = HDMI_MODES[mode]["h"], HDMI_MODES[mode]["v"]
+    h_total, v_total = sum(h), sum(v)
+    width, lines = video["h_visible"], video["v_visible"]
+    if width > min(HDMI_BUFFER_WIDTH, h[0]):
+        raise ToolError(f"visible width {width} is over the HDMI line buffer's "
+                        f"{min(HDMI_BUFFER_WIDTH, h[0])} pixels")
+    if lines > v[0]:
+        raise ToolError(f"{lines} visible lines do not fit {mode}")
+    scale = v[0] // lines
+    offset = (v[0] - scale * lines) // 2
+
+    # Times in HDMI lines from the start of the core's first visible line.
+    # The HDMI frame waits at the end of line WAIT_LINE for that moment, then
+    # sends `delta` more lines of back porch before its first active line.
+    # Core line k is complete at (k + 1) core lines; HDMI shows it from line
+    # delta + offset + scale * k, at least half an HDMI line later.
+    core_line = v_total / video["v_total"]
+    need = max((k + 1) * core_line - offset - scale * k for k in range(lines))
+    delta = max(1, math.ceil(need + 0.5))
+    if delta > v[3] - 1:
+        raise ToolError(f"{mode}: the HDMI frame would need {delta} lines between "
+                        f"the core frame and its first active line, more than "
+                        f"its back porch")
+    # Core line k + BUFFER_LINES reuses the buffer line of core line k; HDMI
+    # must have finished showing line k by then.
+    for k in range(lines):
+        done = delta + offset + scale * k + scale + 0.5
+        if (k + HDMI_BUFFER_LINES) * core_line < done:
+            raise ToolError(f"core line {k} would be overwritten before HDMI "
+                            f"has shown it: the {HDMI_BUFFER_LINES}-line HDMI "
+                            f"buffer is too short for this video timing")
+    step = math.gcd(width, h[0])
+    return dict(mode=mode, h=h, v=v, h_total=h_total, v_total=v_total,
+                ce_period=round(ce_period), x_step=width // step, x_wrap=h[0] // step,
+                frame_hz=frame_hz, target_hz=h_total * v_total * frame_hz,
+                width=width, lines=lines, scale=scale, offset=offset,
+                wait_line=v_total - 1 - delta)
 
 
 def solve_pll(board, requests):
@@ -117,8 +206,70 @@ def solve_pll(board, requests):
     return best[1], best[2], best[3]
 
 
-def plan_board(name, board, clocks):
-    """Map core and shell clocks onto PLL outputs, sharing equal ones."""
+def solve_hdmi_spartan6(vco, target):
+    """Main PLL output VCO/feed_div -> DCM_CLKGEN M/D -> pixel clock, then a
+    PLL_BASE makes the pixel clock and five times it (and that at 180 deg)."""
+    best = None
+    for feed_div in range(1, 129):
+        f1 = vco / feed_div
+        if not 1e6 <= f1 <= 375e6:
+            continue
+        for d in range(1, 257):
+            m = math.ceil(target * d / f1 - 1e-9)
+            if not 2 <= m <= 256:
+                continue
+            f = f1 * m / d
+            if f > 375e6:
+                continue
+            err = (f - target) / target
+            if best is None or err < best[0]:
+                best = (err, feed_div, m, d, f)
+    if best is None:
+        raise ToolError("no DCM_CLKGEN setting makes the HDMI pixel clock")
+    err, feed_div, m, d, f = best
+    # second PLL: CLKIN = pixel clock, VCO = pixel * mult, pixel = VCO / mult,
+    # serialiser = VCO / (mult / 5)
+    mult = max(x for x in range(5, 65, 5) if f * x <= 1000e6)
+    if f * mult < 400e6 or not 19e6 <= f <= 375e6:
+        raise ToolError(f"HDMI pixel clock {f / 1e6:g} MHz is out of the PLL's range")
+    return dict(err=err, feed_div=feed_div, dcm_m=m, dcm_d=d, pix=f,
+                pll_mult=mult, pll_vco=f * mult, tmds_div=mult // 5)
+
+
+def solve_hdmi_artix7(board, vco, target):
+    """Main PLL output VCO/feed_div -> MMCME2_BASE: CLKOUT0 is five times the
+    pixel clock (integer divide), CLKOUT1 is the pixel clock."""
+    best = None
+    lo, hi = board["mmcm_vco"]
+    for feed_div in range(1, 129):
+        f1 = vco / feed_div
+        if not 10e6 <= f1 <= 800e6:
+            continue
+        for d in range(1, 107):
+            pfd = f1 / d
+            if not 10e6 <= pfd <= 450e6:
+                continue
+            for tmds_div in range(1, 26):
+                m8 = math.ceil(target * 5 * tmds_div / pfd * 8 - 1e-6)
+                if not 16 <= m8 <= 512:
+                    continue
+                vco2 = pfd * m8 / 8
+                if not lo <= vco2 <= hi:
+                    continue
+                f = vco2 / (5 * tmds_div)
+                err = (f - target) / target
+                if best is None or err < best[0]:
+                    best = (err, feed_div, d, m8 / 8, tmds_div, f, vco2)
+    if best is None:
+        raise ToolError("no MMCM setting makes the HDMI pixel clock")
+    err, feed_div, d, mult, tmds_div, f, vco2 = best
+    return dict(err=err, feed_div=feed_div, mmcm_d=d, mmcm_mult=mult,
+                tmds_div=tmds_div, pix=f, mmcm_vco=vco2)
+
+
+def plan_board(name, board, clocks, vplan):
+    """Map core and shell clocks onto PLL outputs, sharing equal ones, and
+    choose the HDMI clock chain fed from one more output."""
     wanted = [(f"core {n}", hz, 0.0) for n, hz in clocks]
     wanted.append(("shell", SHELL_CLOCK_HZ, 0.0))
     if board["vga_dac"]:
@@ -129,28 +280,124 @@ def plan_board(name, board, clocks):
         if key not in requests:
             requests.append(key)
         use.append((label, requests.index(key)))
-    if len(requests) > PLL_OUTPUTS:
-        raise ToolError(f"{name}: {len(requests)} different clocks, "
-                        f"a PLL has {PLL_OUTPUTS} outputs")
+    if len(requests) + 1 > PLL_OUTPUTS:
+        raise ToolError(f"{name}: {len(requests)} different clocks and the HDMI "
+                        f"feed, a PLL has {PLL_OUTPUTS} outputs")
     mult, div, outs = solve_pll(board, requests)
-    return mult, div, outs, use
+    vco = INPUT_HZ / div * mult
+    if board["family"] == "spartan6":
+        hdmi = solve_hdmi_spartan6(vco, vplan["target_hz"])
+    else:
+        hdmi = solve_hdmi_artix7(board, vco, vplan["target_hz"])
+    if hdmi["err"] > MAX_HDMI_ERROR:
+        raise ToolError(f"{name}: the HDMI pixel clock is {hdmi['err']:.4%} fast, "
+                        f"over the {MAX_HDMI_ERROR:.2%} limit")
+    hdmi["feed_out"] = len(outs)
+    hdmi["feed_hz"] = vco / hdmi["feed_div"]
+    outs = outs + [(hdmi["feed_div"], hdmi["feed_hz"], 0.0)]
+    return dict(mult=mult, div=div, vco=vco, outs=outs, use=use, hdmi=hdmi)
 
 
 def fmt_real(x):
     return f"{x:.3f}"
 
 
-def vhdl_clocks(name, board, mult, div, outs, use, ncore, src):
+# ISE carries the 50 MHz PERIOD constraint through the clock chain and warns
+# (NgdBuild:1212, NgdBuild:1440) when a DCM or PLL CLKIN_PERIOD differs from
+# its own figure, which no written value matches exactly for the HDMI chain.
+# The unisim components give CLKIN_PERIOD a default that XST passes on, so
+# the Spartan-6 module uses these declarations, which leave it out.
+S6_COMPONENTS = """
+   -- DCM_CLKGEN and PLL_BASE without CLKIN_PERIOD: ISE takes the input
+   -- periods from the PERIOD constraint it carries through the clock chain.
+   -- These hide the unisim declarations of the same names.
+   component DCM_CLKGEN
+      generic (
+         CLKFX_MULTIPLY : integer;
+         CLKFX_DIVIDE   : integer;
+         CLKFX_MD_MAX   : real
+      );
+      port (
+         CLKFX     : out std_logic;
+         CLKFX180  : out std_logic;
+         CLKFXDV   : out std_logic;
+         LOCKED    : out std_logic;
+         PROGDONE  : out std_logic;
+         STATUS    : out std_logic_vector(2 downto 1);
+         CLKIN     : in  std_logic;
+         FREEZEDCM : in  std_logic;
+         PROGCLK   : in  std_logic;
+         PROGDATA  : in  std_logic;
+         PROGEN    : in  std_logic;
+         RST       : in  std_logic
+      );
+   end component;
+
+   component PLL_BASE
+      generic (
+         BANDWIDTH          : string;
+         CLK_FEEDBACK       : string;
+         COMPENSATION       : string;
+         DIVCLK_DIVIDE      : integer;
+         CLKFBOUT_MULT      : integer;
+         CLKFBOUT_PHASE     : real;
+         REF_JITTER         : real;
+         CLKOUT0_DIVIDE     : integer;
+         CLKOUT0_PHASE      : real;
+         CLKOUT0_DUTY_CYCLE : real;
+         CLKOUT1_DIVIDE     : integer;
+         CLKOUT1_PHASE      : real;
+         CLKOUT1_DUTY_CYCLE : real;
+         CLKOUT2_DIVIDE     : integer;
+         CLKOUT2_PHASE      : real;
+         CLKOUT2_DUTY_CYCLE : real;
+         CLKOUT3_DIVIDE     : integer;
+         CLKOUT3_PHASE      : real;
+         CLKOUT3_DUTY_CYCLE : real;
+         CLKOUT4_DIVIDE     : integer;
+         CLKOUT4_PHASE      : real;
+         CLKOUT4_DUTY_CYCLE : real;
+         CLKOUT5_DIVIDE     : integer;
+         CLKOUT5_PHASE      : real;
+         CLKOUT5_DUTY_CYCLE : real
+      );
+      port (
+         CLKFBOUT : out std_logic;
+         CLKOUT0  : out std_logic;
+         CLKOUT1  : out std_logic;
+         CLKOUT2  : out std_logic;
+         CLKOUT3  : out std_logic;
+         CLKOUT4  : out std_logic;
+         CLKOUT5  : out std_logic;
+         LOCKED   : out std_logic;
+         CLKFBIN  : in  std_logic;
+         CLKIN    : in  std_logic;
+         RST      : in  std_logic
+      );
+   end component;
+
+   attribute box_type : string;
+   attribute box_type of DCM_CLKGEN : component is "PRIMITIVE";
+   attribute box_type of PLL_BASE   : component is "PRIMITIVE";
+"""
+
+
+def vhdl_clocks(name, board, plan, ncore, src):
     prim = board["prim"]
+    s6 = board["family"] == "spartan6"
+    outs, use, hdmi = plan["outs"], plan["use"], plan["hdmi"]
     out_of = dict(use)
     lines = [HEADER.format(src=src)]
     lines.append(f"""\
--- Clock module for {name}: one {prim} from the 50 MHz board clock.
+-- Clock module for {name}: a {prim} from the 50 MHz board clock for the
+-- core and shell clocks, and an HDMI clock chain fed from one of its outputs.
 --""")
     for label, idx in use:
         odiv, actual, phase = outs[idx]
         extra = f", phase {phase:g} deg" if phase else ""
         lines.append(f"--   {label:<10} CLKOUT{idx}  {actual / 1e6:.6f} MHz{extra}")
+    lines.append(f"--   hdmi feed  CLKOUT{hdmi['feed_out']}  {hdmi['feed_hz'] / 1e6:.6f} MHz")
+    lines.append(f"--   hdmi pixel {hdmi['pix'] / 1e6:.6f} MHz, serialiser {5 * hdmi['pix'] / 1e6:.6f} MHz")
     shell_hz = round(outs[out_of["shell"]][1])
     lines.append(f"""
 library ieee;
@@ -173,18 +420,41 @@ entity shell_clocks is
       clk_shell_o   : out std_logic;""")
     if board["vga_dac"]:
         lines.append("      clk_vga_dac_o : out std_logic;")
+    lines.append("""\
+      clk_hdmi_o    : out std_logic;   -- HDMI pixel clock
+      clk_tmds_o    : out std_logic;   -- five times clk_hdmi_o""")
+    if s6:
+        lines.append("      clk_tmds_n_o  : out std_logic;   -- clk_tmds_o at 180 deg")
     lines.append(f"""\
-      locked_o      : out std_logic
+      locked_o      : out std_logic    -- core and shell clocks locked
    );
 end entity;
 
 architecture rtl of shell_clocks is
 
-   signal clk50   : std_logic;
-   signal clkfb   : std_logic;
-   signal clkout  : std_logic_vector({PLL_OUTPUTS - 1} downto 0);
-   signal clkbuf  : std_logic_vector({PLL_OUTPUTS - 1} downto 0);
-
+   signal clk50       : std_logic;
+   signal clkfb       : std_logic;
+   signal clkout      : std_logic_vector({PLL_OUTPUTS - 1} downto 0);
+   signal clkbuf      : std_logic_vector({PLL_OUTPUTS - 1} downto 0);
+   signal locked      : std_logic;
+   signal hdmi_reset  : std_logic;""")
+    if s6:
+        lines.append(S6_COMPONENTS)
+        lines.append("""\
+   signal dcm_locked  : std_logic;
+   signal dcm_status  : std_logic_vector(2 downto 1);
+   signal dcm_clkfx   : std_logic;
+   signal pll2_reset  : std_logic;
+   signal pll2_fb     : std_logic;
+   signal pll2_locked : std_logic;
+   signal pll2_out    : std_logic_vector(5 downto 0);""")
+    else:
+        lines.append("""\
+   signal mmcm_fb     : std_logic;
+   signal mmcm_locked : std_logic;
+   signal mmcm_out    : std_logic_vector(1 downto 0);
+   signal mmcm_unused : std_logic_vector(10 downto 0);""")
+    lines.append("""
 begin
 
    clk50_buf : BUFG port map (I => clk50_i, O => clk50);
@@ -193,12 +463,11 @@ begin
     if prim == "PLL_BASE":
         generics += ['BANDWIDTH => "OPTIMIZED"', 'CLK_FEEDBACK => "CLKFBOUT"',
                      'COMPENSATION => "INTERNAL"',
-                     f"DIVCLK_DIVIDE => {div}", f"CLKFBOUT_MULT => {mult}",
-                     "CLKFBOUT_PHASE => 0.000", "CLKIN_PERIOD => 20.000",
-                     "REF_JITTER => 0.010"]
+                     f"DIVCLK_DIVIDE => {plan['div']}", f"CLKFBOUT_MULT => {plan['mult']}",
+                     "CLKFBOUT_PHASE => 0.000", "REF_JITTER => 0.010"]
     else:
         generics += ['BANDWIDTH => "OPTIMIZED"',
-                     f"DIVCLK_DIVIDE => {div}", f"CLKFBOUT_MULT => {mult}",
+                     f"DIVCLK_DIVIDE => {plan['div']}", f"CLKFBOUT_MULT => {plan['mult']}",
                      "CLKFBOUT_PHASE => 0.000", "CLKIN1_PERIOD => 20.000",
                      "REF_JITTER1 => 0.010", 'STARTUP_WAIT => "FALSE"']
     for i in range(PLL_OUTPUTS):
@@ -207,7 +476,7 @@ begin
                      f"CLKOUT{i}_PHASE => {fmt_real(phase)}",
                      f"CLKOUT{i}_DUTY_CYCLE => 0.500"]
     ports = [f"CLKOUT{i} => clkout({i})" for i in range(PLL_OUTPUTS)]
-    ports += ["CLKFBOUT => clkfb", "CLKFBIN => clkfb", "LOCKED => locked_o",
+    ports += ["CLKFBOUT => clkfb", "CLKFBIN => clkfb", "LOCKED => locked",
               "RST => '0'"]
     if prim == "PLL_BASE":
         ports += ["CLKIN => clk50"]
@@ -224,7 +493,129 @@ begin
     lines.append(f"   clk_shell_o <= clkbuf({out_of['shell']});")
     if board["vga_dac"]:
         lines.append(f"   clk_vga_dac_o <= clkbuf({out_of['vga dac']});")
-    lines.append("\nend architecture;\n")
+    lines.append("   locked_o <= locked;")
+    lines.append("""
+   -- HDMI chain: held in reset until the main PLL locks
+   hdmi_reset <= not locked;
+""")
+    feed = f"clkbuf({hdmi['feed_out']})"
+    if s6:
+        md_max = math.ceil(hdmi["dcm_m"] / hdmi["dcm_d"] * 1e6) / 1e6
+        lines.append(f"""\
+   dcm : DCM_CLKGEN
+   generic map (
+      CLKFX_MULTIPLY => {hdmi['dcm_m']},
+      CLKFX_DIVIDE   => {hdmi['dcm_d']},
+      CLKFX_MD_MAX   => {md_max:.6f}
+   )
+   port map (
+      CLKIN     => {feed},
+      RST       => hdmi_reset,
+      CLKFX     => dcm_clkfx,
+      CLKFX180  => open,
+      CLKFXDV   => open,
+      LOCKED    => dcm_locked,
+      STATUS    => dcm_status,
+      FREEZEDCM => '0',
+      PROGCLK   => '0',
+      PROGEN    => '0',
+      PROGDATA  => '0',
+      PROGDONE  => open
+   );
+
+   pll2_reset <= not dcm_locked;
+
+   pll2 : PLL_BASE
+   generic map (
+      BANDWIDTH => "OPTIMIZED",
+      CLK_FEEDBACK => "CLKFBOUT",
+      COMPENSATION => "DCM2PLL",
+      DIVCLK_DIVIDE => 1,
+      CLKFBOUT_MULT => {hdmi['pll_mult']},
+      CLKFBOUT_PHASE => 0.000,
+      REF_JITTER => 0.100,
+      CLKOUT0_DIVIDE => {hdmi['pll_mult']},
+      CLKOUT0_PHASE => 0.000,
+      CLKOUT0_DUTY_CYCLE => 0.500,
+      CLKOUT1_DIVIDE => {hdmi['tmds_div']},
+      CLKOUT1_PHASE => 0.000,
+      CLKOUT1_DUTY_CYCLE => 0.500,
+      CLKOUT2_DIVIDE => {hdmi['tmds_div']},
+      CLKOUT2_PHASE => 180.000,
+      CLKOUT2_DUTY_CYCLE => 0.500,
+      CLKOUT3_DIVIDE => 1,
+      CLKOUT3_PHASE => 0.000,
+      CLKOUT3_DUTY_CYCLE => 0.500,
+      CLKOUT4_DIVIDE => 1,
+      CLKOUT4_PHASE => 0.000,
+      CLKOUT4_DUTY_CYCLE => 0.500,
+      CLKOUT5_DIVIDE => 1,
+      CLKOUT5_PHASE => 0.000,
+      CLKOUT5_DUTY_CYCLE => 0.500
+   )
+   port map (
+      CLKOUT0 => pll2_out(0),
+      CLKOUT1 => pll2_out(1),
+      CLKOUT2 => pll2_out(2),
+      CLKOUT3 => pll2_out(3),
+      CLKOUT4 => pll2_out(4),
+      CLKOUT5 => pll2_out(5),
+      CLKFBOUT => pll2_fb,
+      CLKFBIN => pll2_fb,
+      LOCKED => pll2_locked,
+      RST => pll2_reset,
+      CLKIN => dcm_clkfx
+   );
+
+   hdmi_buf   : BUFG port map (I => pll2_out(0), O => clk_hdmi_o);
+   tmds_buf   : BUFG port map (I => pll2_out(1), O => clk_tmds_o);
+   tmds_n_buf : BUFG port map (I => pll2_out(2), O => clk_tmds_n_o);
+""")
+    else:
+        lines.append(f"""\
+   mmcm : MMCME2_BASE
+   generic map (
+      BANDWIDTH => "OPTIMIZED",
+      DIVCLK_DIVIDE => {hdmi['mmcm_d']},
+      CLKFBOUT_MULT_F => {fmt_real(hdmi['mmcm_mult'])},
+      CLKFBOUT_PHASE => 0.000,
+      CLKIN1_PERIOD => {fmt_real(1e9 / hdmi['feed_hz'])},
+      REF_JITTER1 => 0.010,
+      STARTUP_WAIT => FALSE,
+      CLKOUT0_DIVIDE_F => {fmt_real(hdmi['tmds_div'])},
+      CLKOUT0_PHASE => 0.000,
+      CLKOUT0_DUTY_CYCLE => 0.500,
+      CLKOUT1_DIVIDE => {5 * hdmi['tmds_div']},
+      CLKOUT1_PHASE => 0.000,
+      CLKOUT1_DUTY_CYCLE => 0.500
+   )
+   port map (
+      CLKOUT0 => mmcm_out(0),
+      CLKOUT0B => mmcm_unused(0),
+      CLKOUT1 => mmcm_out(1),
+      CLKOUT1B => mmcm_unused(1),
+      CLKOUT2 => mmcm_unused(2),
+      CLKOUT2B => mmcm_unused(3),
+      CLKOUT3 => mmcm_unused(4),
+      CLKOUT3B => mmcm_unused(5),
+      CLKOUT4 => mmcm_unused(6),
+      CLKOUT5 => mmcm_unused(7),
+      CLKOUT6 => mmcm_unused(8),
+      CLKFBOUT => mmcm_fb,
+      CLKFBOUTB => mmcm_unused(9),
+      CLKFBIN => mmcm_fb,
+      LOCKED => mmcm_locked,
+      CLKIN1 => {feed},
+      PWRDWN => '0',
+      RST => hdmi_reset
+   );
+
+   mmcm_unused(10) <= mmcm_locked;
+
+   tmds_buf : BUFG port map (I => mmcm_out(0), O => clk_tmds_o);
+   hdmi_buf : BUFG port map (I => mmcm_out(1), O => clk_hdmi_o);
+""")
+    lines.append("end architecture;\n")
     return "\n".join(lines)
 
 
@@ -243,27 +634,78 @@ end package;
 """
 
 
+def vhdl_video_pkg(vp, src):
+    h, v = vp["h"], vp["v"]
+    return f"""{HEADER.format(src=src)}
+-- HDMI {vp['mode']} for a core frame of {vp['frame_hz']:.6f} Hz: the core's
+-- {vp['width']} x {vp['lines']} visible pixels, each line shown {vp['scale']} times from
+-- HDMI line {vp['offset']}. HDMI counters start at the first active pixel.
+
+package shell_video_pkg is
+   constant HDMI_H_ACTIVE     : natural := {h[0]};
+   constant HDMI_H_SYNC_START : natural := {h[0] + h[1]};
+   constant HDMI_H_SYNC_END   : natural := {h[0] + h[1] + h[2]};
+   constant HDMI_H_TOTAL      : natural := {sum(h)};
+   constant HDMI_V_ACTIVE     : natural := {v[0]};
+   constant HDMI_V_SYNC_START : natural := {v[0] + v[1]};
+   constant HDMI_V_SYNC_END   : natural := {v[0] + v[1] + v[2]};
+   constant HDMI_V_TOTAL      : natural := {sum(v)};
+   -- ce_pix pulses once every VIDEO_CE_PERIOD clocks of clk(0)
+   constant VIDEO_CE_PERIOD   : positive := {vp['ce_period']};
+   -- the HDMI frame waits at the end of this line for the core frame
+   constant HDMI_WAIT_LINE    : natural := {vp['wait_line']};
+   constant HDMI_SRC_WIDTH    : natural := {vp['width']};
+   -- HDMI pixel x shows source pixel x * HDMI_X_STEP / HDMI_X_WRAP, the
+   -- ratio HDMI_SRC_WIDTH / HDMI_H_ACTIVE in lowest terms
+   constant HDMI_X_STEP       : positive := {vp['x_step']};
+   constant HDMI_X_WRAP       : positive := {vp['x_wrap']};
+   constant HDMI_SRC_LINES    : natural := {vp['lines']};
+   constant HDMI_V_SCALE      : natural := {vp['scale']};
+   constant HDMI_V_OFFSET     : natural := {vp['offset']};
+end package;
+"""
+
+
 def prepare(core_dir):
-    clocks, files = read_core(core_dir)
+    clocks, video, files = read_core(core_dir)
+    vplan = plan_video(video, clocks[0][1])
     gen = core_dir / "build" / "gen"
     gen.mkdir(parents=True, exist_ok=True)
     src = "core.ini"
     (gen / "core_build_pkg.vhd").write_text(vhdl_pkg(clocks, src))
+    (gen / "shell_video_pkg.vhd").write_text(vhdl_video_pkg(vplan, src))
     (gen / "sources.txt").write_text("".join(f + "\n" for f in files))
-    report = []
+    frame_pixels = vplan["h_total"] * vplan["v_total"]
+    report = [f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "
+              f"{vplan['width']} x {vplan['lines']} shown {vplan['scale']}x from line "
+              f"{vplan['offset']}, wait line {vplan['wait_line']}, "
+              f"pixel clock for an exact frame {vplan['target_hz'] / 1e6:.6f} MHz"]
     for name, board in BOARDS.items():
-        mult, div, outs, use = plan_board(name, board, clocks)
-        vco = INPUT_HZ / div * mult
-        report.append(f"{name}: {board['prim']}, divide {div}, multiply {mult}, "
-                      f"VCO {vco / 1e6:g} MHz")
-        for label, idx in use:
-            odiv, actual, phase = outs[idx]
+        plan = plan_board(name, board, clocks, vplan)
+        hdmi = plan["hdmi"]
+        report.append(f"{name}: {board['prim']}, divide {plan['div']}, multiply "
+                      f"{plan['mult']}, VCO {plan['vco'] / 1e6:g} MHz")
+        for label, idx in plan["use"]:
+            odiv, actual, phase = plan["outs"][idx]
             extra = f", phase {phase:g} deg" if phase else ""
             report.append(f"  {label:<10} CLKOUT{idx} divide {odiv:<3} "
                           f"{actual / 1e6:.6f} MHz{extra}")
+        report.append(f"  hdmi feed  CLKOUT{hdmi['feed_out']} divide {hdmi['feed_div']:<3} "
+                      f"{hdmi['feed_hz'] / 1e6:.6f} MHz")
+        if board["family"] == "spartan6":
+            report.append(f"  DCM_CLKGEN M {hdmi['dcm_m']} D {hdmi['dcm_d']}, PLL_BASE "
+                          f"multiply {hdmi['pll_mult']}, VCO {hdmi['pll_vco'] / 1e6:.3f} MHz")
+        else:
+            report.append(f"  MMCME2_BASE divide {hdmi['mmcm_d']} multiply "
+                          f"{hdmi['mmcm_mult']:g}, VCO {hdmi['mmcm_vco'] / 1e6:.3f} MHz, "
+                          f"serialiser divide {hdmi['tmds_div']}")
+        refresh = hdmi["pix"] / frame_pixels
+        report.append(f"  hdmi pixel {hdmi['pix'] / 1e6:.6f} MHz, "
+                      f"{hdmi['err'] * 1e6:.1f} ppm fast: {refresh:.6f} Hz free-running, "
+                      f"waits {hdmi['err'] * frame_pixels:.1f} pixels per frame")
         (gen / name).mkdir(exist_ok=True)
         (gen / name / "shell_clocks.vhd").write_text(
-            vhdl_clocks(name, board, mult, div, outs, use, len(clocks), src))
+            vhdl_clocks(name, board, plan, len(clocks), src))
     text = "\n".join(report) + "\n"
     (gen / "clocks.txt").write_text(text)
     sys.stdout.write(text)

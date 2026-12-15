@@ -2,7 +2,7 @@
 
 StalePixels FPGA Framework: a common starting project for cores on the ZX Spectrum Next boards.
 
-The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video, and the shell drives the board's VGA port. Kitchen Sink is the test core that uses every part of the shell.
+The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video, and the shell drives the board's VGA and HDMI ports. Kitchen Sink is the test core that uses every part of the shell.
 
 | Board | FPGA | Toolchain | Bitstream |
 |---|---|---|---|
@@ -16,9 +16,12 @@ The shell wraps each board so a core never sees a pin. A core gives the shell Mi
 LICENSE                 GPL-3
 shell/
   common/               board-independent shell logic
-    shell_main.vhd        resets, RESET button, the core, the VGA path
+    shell_main.vhd        resets, RESET button, the core, VGA, HDMI, idle pins
+    shell_pins_pkg.vhd    the board's output and bidirectional pins, and their idle levels
     shell_reset_button.vhd
     shell_vga.vhd         scan doubler
+    shell_hdmi.vhd        frame-locked HDMI line buffers and timing
+    shell_tmds_encoder.vhd
     shell_sync.vhd        clock domain synchroniser
   upstream/             files copied unchanged from the ZX Spectrum Next core
   boards/
@@ -60,17 +63,18 @@ The bitstreams land in `cores/kitchensink/build/out/`. Each build script makes a
 `shelltool.py prepare <core-dir>` reads `<core-dir>/core.ini` and writes `<core-dir>/build/gen/`:
 
 - `core_build_pkg.vhd`: the `core_build_pkg` package, with `CORE_CLOCKS`, the number of core clocks.
-- `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, a single PLL from the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output.
+- `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing.
+- `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below.
 - `sources.txt`: the core's HDL files, for the build scripts.
-- `clocks.txt`: the PLL settings and the rate of every clock, per board.
+- `clocks.txt`: the PLL settings and the rate of every clock per board, and the HDMI pixel clock with its refresh rate.
 
-A rate the PLL cannot make within 0.1% stops the tool with an error.
+Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error.
 
-The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logic, and on Issue 5 a copy of the video clock delayed 3 ns for the VGA DAC.
+The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logic, the HDMI pixel clock and five times it for the serialiser, and on Issue 5 a copy of the video clock delayed 3 ns for the VGA DAC. One more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. The tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error.
 
 ## The build description
 
-`core.ini` has three sections:
+`core.ini` has four sections:
 
 ```
 [core]
@@ -79,12 +83,23 @@ name = Kitchen Sink
 [clocks]
 sys = 24
 
+[video]
+pixel_rate = 6
+h_total = 384
+v_total = 262
+h_visible = 320
+v_visible = 240
+
 [sources]
 files =
     rtl/kitchensink.vhd
 ```
 
-`[clocks]` lists rates in MHz. Each becomes one bit of the core's `clk` port, in the order listed. The video signals run on the first clock. `[sources]` lists the core's HDL files relative to the core's directory.
+`[clocks]` lists rates in MHz. Each becomes one bit of the core's `clk` port, in the order listed. The video signals run on the first clock.
+
+`[video]` is the core's video timing: the pixel rate in MHz (the rate of `ce_pix`), the total pixels per line and lines per frame, and the visible part of each. The first clock must be a whole multiple, 2 or more, of the pixel rate. The visible width can be up to 512 pixels.
+
+`[sources]` lists the core's HDL files relative to the core's directory.
 
 ## The core interface
 
@@ -112,13 +127,29 @@ end entity;
 
 - `reset` is high while the clocks start and after a short press of RESET. It is synchronous to `clk(0)`.
 - The video signals follow MiSTer and are synchronous to `clk(0)`. HSync and VSync are active high. A core with fewer colour bits ties the low bits to zero.
-- `ce_pix` must pulse at a constant period of at least two `clk(0)` cycles.
+- `ce_pix` pulses once every `clk(0)` rate / `pixel_rate` cycles, as `core.ini` gives.
+- HBlank and VBlank mark the visible area that `core.ini` gives. The first visible line after VBlank is the start of the core's frame for the HDMI frame lock.
 
 ## Video
 
 The VGA port is RGB333: the shell takes the top three bits of each channel and sends black during HBlank and VBlank. The scan doubler is always on. It stores each line and sends it twice at twice the pixel rate, so 15 kHz video leaves the VGA port at 31 kHz with the same frame rate. A line holds up to 1024 pixels, blanking included. VGA syncs are active low.
 
 Issue 2 and Issue 4 drive three resistor-ladder bits per channel. Issue 5 drives an ADV7125 DAC: the shell widens each channel to 8 bits by repeating its three bits.
+
+### HDMI
+
+HDMI carries full 24-bit colour in DVI coding, with no data islands. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
+
+- The core's visible pixels go into a four-line buffer in block RAM.
+- Each core line shows on a whole number of HDMI lines, centred vertically.
+- Across the 720 active pixels, each HDMI pixel shows the nearest core pixel to its left, so the picture fills the width.
+- The HDMI frame waits in its back porch for each core frame. Its pixel clock runs a few parts per million fast, so the wait adds a few pixels to one blanking line, and each HDMI frame lasts exactly one core frame. The refresh rate is the core's frame rate.
+- When a core frame starts away from the wait point, at power-on or after a core restarts its video, the next HDMI frame starts early and is then locked.
+- When no core frame comes within one HDMI line of waiting, the HDMI frame carries on, so the display keeps a signal while a core is held in reset.
+
+## Board pins
+
+Every output and bidirectional pin of each board is a port of its board top. The inner shell drives them through one record, `board_out_t` in `shell_pins_pkg.vhd`, and the board tops map it onto each board's pins. A pin the shell does not use yet sits at the level the upstream top level gives it when its function is inactive: chip selects and strobes high, shared and open-drain lines released to high-Z. Input pins become ports when the shell reads them; the RESET button is the only one now.
 
 ## RESET
 
@@ -129,7 +160,7 @@ The button passes the same debounce filter as on the ZX Spectrum Next core, so a
 
 ## Kitchen Sink
 
-Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 384 × 262 pixels per frame with 320 × 240 visible, for 15.625 kHz lines and 59.64 Hz frames. On VGA it shows as 31.25 kHz.
+Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 384 × 262 pixels per frame with 320 × 240 visible, for 15.625 kHz lines and 59.64 Hz frames. On VGA it shows at 31.25 kHz. On HDMI it shows as 720 × 480 at 59.64 Hz, each core line on two HDMI lines and each core pixel on two or three HDMI pixels.
 
 - Eight colour bars across the top half: white, yellow, cyan, green, magenta, red, blue, black.
 - Under the bars, a white block that starts at the left edge after a reset and moves one pixel per frame. It stops at the right edge, about 5 seconds after a reset.
@@ -138,19 +169,27 @@ Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 
 
 ## Upstream files
 
-The board logic comes from the ZX Spectrum Next core, <https://gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA>, at commit `19bd117856bb522e93f65d47bbe79677ff6488bd`. These files in `shell/upstream/` are unchanged copies from `cores/zxnext/src/misc/`:
+The board logic comes from the ZX Spectrum Next core, <https://gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA>, at commit `19bd117856bb522e93f65d47bbe79677ff6488bd`. These files in `shell/upstream/` are unchanged copies:
 
-- `debounce.vhd`
-- `flashboot.vhd` (Issue 2 reboot, `ICAP_SPARTAN6`)
-- `flashboot_256.vhd` (Issue 4 and 5 reboot, `ICAPE2`)
+- `debounce.vhd`, from `cores/zxnext/src/misc/`
+- `flashboot.vhd` (Issue 2 reboot, `ICAP_SPARTAN6`), from `cores/zxnext/src/misc/`
+- `flashboot_256.vhd` (Issue 4 and 5 reboot, `ICAPE2`), from `cores/zxnext/src/misc/`
+- `hdmi_out_xilinx_s6.vhd` (Issue 2 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
+- `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
 
-The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the pins the shell uses. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
+The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
 
-The upstream files give these build warnings, which stay as they are:
+## Build warnings
+
+These warnings come from the upstream files and stay as they are:
 
 - ISE `HDLCompiler:946` and Vivado `Synth 8-9112`: `flashboot.vhd` and `flashboot_256.vhd` pass an expression, not a signal, to the ICAP select port.
-- ISE `Xst:647`: `flashboot.vhd` does not use its `i_failid` input.
+- ISE `Xst:647`: `flashboot.vhd` does not use its `i_failid` input, and `hdmi_out_xilinx_s6.vhd` does not use `clock_pixel_i`.
+- ISE `Xst:1710` and `Xst:1895`: `hdmi_out_xilinx_s6.vhd` holds the constant HDMI clock pattern in registers, which ISE trims.
+- Vivado `Synth 8-7129`: `hdmi_out_xilinx_a7.vhd` does not use `clock_pixel_i` or `clock_tdms_n_i`.
+
+ISE also gives `Timing:3159` three times for the Issue 2 `DCM_CLKGEN`: the primitive has no phase relationship between its input and output clocks. No data path crosses between those two clocks.
 
 ## Licence
 
-GPL-3. The upstream board logic is GPL-3, so every core built into a bitstream with the shell must be GPL-3 compatible.
+GPL-3. The upstream board logic is GPL-3, so every core built into a bitstream with the shell must be GPL-3 compatible. The two HDMI serialiser files are under a BSD 2-clause licence, given in each file.

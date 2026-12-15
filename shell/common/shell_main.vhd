@@ -2,8 +2,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
 -- The board-independent part of the shell: resets, the RESET button, the
--- core, and the VGA path. VGA takes the top three bits of each of the
--- core's colour channels (RGB333). Each board top wraps this with its clock module,
+-- core, the VGA and HDMI paths, and the idle levels of the board pins the
+-- shell does not use yet. VGA takes the top three bits of each of the
+-- core's colour channels (RGB333). HDMI takes all 24 bits. Each board top wraps this with its clock module,
 -- its ICAP reboot logic and its pins.
 --
 -- The core is held in reset until the clock module locks, and for
@@ -14,6 +15,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 
 use work.core_build_pkg.all;
+use work.shell_pins_pkg.all;
 
 entity shell_main is
    generic (
@@ -22,6 +24,7 @@ entity shell_main is
    port (
       i_clk_core    : in  std_logic_vector(CORE_CLOCKS - 1 downto 0);
       i_clk_shell   : in  std_logic;
+      i_clk_hdmi    : in  std_logic;
       i_locked      : in  std_logic;
       i_btn_reset_n : in  std_logic;
 
@@ -33,7 +36,15 @@ entity shell_main is
       o_vga_g       : out std_logic_vector(2 downto 0);
       o_vga_b       : out std_logic_vector(2 downto 0);
       o_vga_hsync_n : out std_logic;
-      o_vga_vsync_n : out std_logic
+      o_vga_vsync_n : out std_logic;
+
+      -- HDMI TMDS symbols, on i_clk_hdmi, for the board's serialiser
+      o_tmds_r      : out std_logic_vector(9 downto 0);
+      o_tmds_g      : out std_logic_vector(9 downto 0);
+      o_tmds_b      : out std_logic_vector(9 downto 0);
+
+      -- every other output and bidirectional board pin
+      o_board       : out board_out_t
    );
 end entity;
 
@@ -115,5 +126,22 @@ begin
       o_hsync_n => o_vga_hsync_n,
       o_vsync_n => o_vga_vsync_n
    );
+
+   hdmi : entity work.shell_hdmi
+   port map (
+      i_clk      => i_clk_core(0),
+      i_ce_pix   => ce_pix,
+      i_r        => r,
+      i_g        => g,
+      i_b        => b,
+      i_hblank   => hblank,
+      i_vblank   => vblank,
+      i_clk_hdmi => i_clk_hdmi,
+      o_tmds_r   => o_tmds_r,
+      o_tmds_g   => o_tmds_g,
+      o_tmds_b   => o_tmds_b
+   );
+
+   o_board <= BOARD_OUT_IDLE;
 
 end architecture;

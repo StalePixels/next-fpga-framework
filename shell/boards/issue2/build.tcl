@@ -25,7 +25,8 @@ project set speed   -2
 project set "Preferred Language" VHDL
 
 foreach f [concat $shell_files \
-      [list $shell_dir/upstream/flashboot.vhd $here/shell_top_issue2.vhd \
+      [list $shell_dir/upstream/flashboot.vhd \
+            $shell_dir/upstream/hdmi_out_xilinx_s6.vhd $here/shell_top_issue2.vhd \
             $gen_dir/issue2/shell_clocks.vhd] \
       $core_files [list $here/shell_issue2.ucf]] {
    xfile add $f
@@ -42,3 +43,6 @@ if {$status ne "up_to_date" && $status ne "warnings"} {
 file mkdir $core_dir/build/out
 file copy -force $proj_dir/shell_top_issue2.bit $core_dir/build/out/core.bit
 puts "bitstream: $core_dir/build/out/core.bit"
+
+# xtclsh can crash on its own way out after a long run; leave explicitly.
+exit 0

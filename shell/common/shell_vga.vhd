@@ -16,8 +16,8 @@
 -- input line.
 --
 -- Limits:
---   * ce_pix must pulse at a constant period of at least two i_clk cycles.
---     The doubler measures that period and adds one output pixel half way
+--   * ce_pix pulses once every VIDEO_CE_PERIOD i_clk cycles (2 or more,
+--     from shell_video_pkg). The doubler adds one output pixel half way
 --     between input pixels.
 --   * A line holds at most 1024 pixels, blanking included. Longer lines are
 --     cut short.
@@ -27,6 +27,8 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+
+use work.shell_video_pkg.all;
 
 entity shell_vga is
    port (
@@ -74,8 +76,7 @@ architecture rtl of shell_vga is
    signal vs1       : std_logic := '0';   -- VSync at the start of bank 1
 
    -- output pixel enable at twice the input rate
-   signal ce_cnt    : unsigned(7 downto 0) := (others => '0');
-   signal ce_half   : unsigned(6 downto 0) := (others => '0');
+   signal ce_cnt    : natural range 0 to VIDEO_CE_PERIOD - 1 := 0;   -- clocks since ce_pix
    signal ce_mid    : std_logic;
    signal ce_out    : std_logic;
 
@@ -152,15 +153,16 @@ begin
    begin
       if rising_edge(i_clk) then
          if i_ce_pix = '1' then
-            ce_half <= ce_cnt(7 downto 1);
-            ce_cnt  <= to_unsigned(1, ce_cnt'length);
-         elsif ce_cnt /= (ce_cnt'range => '1') then
+            ce_cnt <= 1 mod VIDEO_CE_PERIOD;
+         elsif ce_cnt = VIDEO_CE_PERIOD - 1 then
+            ce_cnt <= 0;
+         else
             ce_cnt <= ce_cnt + 1;
          end if;
       end if;
    end process;
 
-   ce_mid <= '1' when i_ce_pix = '0' and ce_half /= 0 and ce_cnt = ('0' & ce_half) else '0';
+   ce_mid <= '1' when i_ce_pix = '0' and ce_cnt = VIDEO_CE_PERIOD / 2 else '0';
    ce_out <= i_ce_pix or ce_mid;
 
    -- read side: play the line in bank wbank twice while the next is written

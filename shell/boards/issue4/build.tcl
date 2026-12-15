@@ -9,6 +9,7 @@ set bit_name core2.bit
 set here     [file normalize [file dirname [info script]]]
 set board_files [list \
    $here/../../upstream/flashboot_256.vhd \
+   $here/../../upstream/hdmi_out_xilinx_a7.vhd \
    $here/shell_top_issue4.vhd \
 ]
 source [file join $here .. vivado_build.tcl]
