@@ -1,0 +1,62 @@
+# StalePixels FPGA Framework: Issue 2 (xc6slx16) pins and timing.
+#
+# Pin assignments are the lines of the upstream zxnext_pins_issue2.ucf for
+# the pins the shell uses. That file carries this notice:
+#
+# ZX Spectrum Next Issue 2 FPGA Pin Assignemnt and Constraints
+# Copyright 2020 Fabio Belavenuto and Alvin Albrecht
+#
+# All Rights Reserved
+#
+# Redistribution and use in source and synthezised forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# Redistributions of source code must retain the above copyright notice,
+# this list of conditions and the following disclaimer.
+#
+# Redistributions in synthesized form must reproduce the above copyright
+# notice, this list of conditions and the following disclaimer in the
+# documentation and/or other materials provided with the distribution.
+#
+# Neither the name of the author nor the names of other contributors may
+# be used to endorse or promote products derived from this software without
+# specific prior written permission.
+#
+# THIS CODE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+# THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+# PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE
+# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
+#
+# You are responsible for any legal issues arising from your use of this code.
+
+NET 'clock_50_i'        LOC='T8'    | IOSTANDARD = LVCMOS33;
+NET 'btn_reset_n_i'     LOC='M11'   | IOSTANDARD = LVCMOS33 | PULLUP;
+NET 'rgb_r_o<0>'        LOC='H4'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_r_o<1>'        LOC='H3'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_r_o<2>'        LOC='H5'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_g_o<0>'        LOC='F4'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_g_o<1>'        LOC='F3'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_g_o<2>'        LOC='G3'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_b_o<0>'        LOC='B1'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_b_o<1>'        LOC='C2'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'rgb_b_o<2>'        LOC='H1'    | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'vsync_o'           LOC='A11'   | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+NET 'hsync_o'           LOC='B10'   | IOSTANDARD = LVTTL | DRIVE = 8 | SLEW = FAST ;
+
+# Timing. ISE derives the PLL output clocks from this period.
+
+NET "clock_50_i" TNM_NET = "TNM_CLK50";
+TIMESPEC "TS_CLK50" = PERIOD "TNM_CLK50" 20 ns HIGH 50%;
+
+# The first register of each shell_sync takes a level from another clock
+# domain.
+
+INST "*cdc_meta*" TNM = "TNM_CDC_META";
+TIMESPEC "TS_CDC_META" = TO "TNM_CDC_META" TIG;
