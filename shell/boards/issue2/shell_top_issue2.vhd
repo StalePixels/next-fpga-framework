@@ -155,7 +155,7 @@ begin
    );
 
    main : entity work.shell_main
-   generic map (SHELL_CLK_HZ => SHELL_CLOCK_HZ)
+   generic map (SHELL_CLK_HZ => SHELL_CLOCK_HZ, BOARD => 2)
    port map (
       i_clk_core    => clk_core,
       i_clk_shell   => clk_shell,

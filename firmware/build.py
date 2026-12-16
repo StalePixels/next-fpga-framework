@@ -20,7 +20,7 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE.parent / "shell" / "common" / "shell_mcu_program_pkg.vhd"
-SOURCES = ["start.S", "main.c"]
+SOURCES = ["start.S", "main.c", "hud.c", "font.c"]
 RAM_BYTES = 8192
 FLAGS = ["--target=riscv32-unknown-elf", "-march=rv32i", "-mabi=ilp32", "-Os",
          "-ffreestanding", "-nostdlib", "-fno-pic", "-Wall", "-Wextra", "-Werror"]

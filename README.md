@@ -31,7 +31,8 @@ shell/
     shell_matrix_keys.vhd matrix scan and NMI combos
     shell_key_table.vhd   key-state table and the views
     shell_sync.vhd        clock domain synchroniser
-    shell_mcu.vhd         the microcontroller: SERV, RAM, SPI, counter, settings
+    shell_mcu.vhd         the microcontroller: SERV, RAM, SPI, counter, settings, HUD control
+    shell_hud.vhd         the HUD overlay and its memory
     shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
   upstream/             files copied unchanged from the ZX Spectrum Next core
     serv/                 SERV, copied unchanged
@@ -45,7 +46,7 @@ shell/
 tools/
   shelltool.py          the preprocessing tool
   serv_ise.py           writes shell/serv_ise/
-firmware/               the microcontroller program in C, and its build script
+firmware/               the microcontroller program in C, its font, and its build script
 cores/
   kitchensink/
     core.ini            build description
@@ -74,7 +75,7 @@ vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchens
 
 To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio. The build scripts then build that variant into the same places.
 
-The bitstreams land in `cores/kitchensink/build/out/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
+The bitstreams land in `cores/kitchensink/build/out/`, beside the `shell.cfg` that the tool writes there. The folder's contents go in the core's folder on the SD card, `/machines/<dir>/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
 
 ## The preprocessing tool
 
@@ -84,9 +85,12 @@ The bitstreams land in `cores/kitchensink/build/out/`. Each build script makes a
 - `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing.
 - `shell_audio_pkg.vhd`: whether HDMI audio and the sample rate converter are in, and the rate the shell takes the core's samples at.
 - `shell_input_pkg.vhd`: the keyboard views and the NMI setting.
+- `shell_hud_pkg.vhd`: where the HUD sits in the core's picture, and the core's folder name.
 - `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below, and the board's constant HDMI packets (`shell_packets_pkg`).
 - `sources.txt`: the core's HDL files, for the build scripts.
 - `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, and the HDMI audio N and CTS.
+
+It also writes `<core-dir>/build/out/shell.cfg`, the shell's config file for the core's folder on the SD card (see HUD).
 
 Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error.
 
@@ -101,6 +105,8 @@ For HDMI audio the tool uses N = 6144, the HDMI recommendation for 48 kHz, and t
 ```
 [core]
 name = Kitchen Sink
+version = 0.1
+dir = kitchen
 
 [clocks]
 sys = 24
@@ -126,9 +132,11 @@ files =
     rtl/kitchensink.vhd
 ```
 
+`[core]` gives the core's name and version, which the HUD shows, and `dir`, the core's folder on the SD card, `/machines/<dir>/`. `dir` is 1 to 8 letters, digits, `_` or `-`, because the microcontroller finds the folder by its FAT short name. The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`.
+
 `[clocks]` lists rates in MHz. Each becomes one bit of the core's `clk` port, in the order listed. The video signals run on the first clock.
 
-`[video]` is the core's video timing: the pixel rate in MHz (the rate of `ce_pix`), the total pixels per line and lines per frame, and the visible part of each. The first clock must be a whole multiple, 2 or more, of the pixel rate. The visible width can be up to 512 pixels.
+`[video]` is the core's video timing: the pixel rate in MHz (the rate of `ce_pix`), the total pixels per line and lines per frame, and the visible part of each. The first clock must be a whole multiple, 2 or more, of the pixel rate. The visible width can be up to 512 pixels. The visible picture must be at least 256 × 192 pixels, the size of the HUD.
 
 `[audio]` gives the rate in Hz at which the core gives audio samples, whether the shell's sample rate converter takes them (`converter`), and whether HDMI carries audio (`hdmi`), each `yes` or `no`. Without the converter the rate is 48000. Either way, the first clock must be a whole multiple of the rate. Without HDMI audio, HDMI is video only in DVI coding, with no data islands, and the analogue outputs still carry the audio.
 
@@ -235,6 +243,8 @@ Combos: with NMI held, the digits 1 to 9 and 0 on the matrix give F1 to F10. Whi
 
 The matrix is scanned every 5 ms, and a key changes when two scans agree. PS/2 is receive only.
 
+The keyboard path is in every bitstream, whatever views the core uses: the HUD menu reads the arrow keys, Enter and Space from the table.
+
 ### Views
 
 `core.ini` `[input] views` lists the views the core uses. A view that is not listed is not in the bitstream.
@@ -257,11 +267,33 @@ The shell's microcontroller reads the Next's machine settings from `/machines/ne
 
 Bits 0 to 2 are 1 until the settings are read, and stay 1 when there is no card, no file system, no file, or no line for the key. A line in the file that starts with the key, then `=`, then `0` or `1`, sets the key. The rest of the file is ignored.
 
-The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and an 8 KB RAM in four block RAMs for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), a counter of its clock cycles for timeouts, and the register that drives `settings`.
+The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and an 8 KB RAM in four block RAMs for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
 
-The program (`firmware/main.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
+The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
 
 `firmware/build.py` builds the program and writes `shell/common/shell_mcu_program_pkg.vhd`. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated file is in the repository, so building a core needs none of them.
+
+## HUD
+
+The HUD is a ZX Spectrum-style overlay: 32 × 24 cells of 8 × 8 pixels in the middle of the core's visible picture, at the core's own resolution. It mixes into the core's colour before the VGA and HDMI paths, so it shows on HDMI, on 31 kHz VGA and on 15 kHz VGA.
+
+- 128 tiles of 1 bit per pixel, 8 bytes each.
+- A tilemap and an attribute map, one byte per cell each. The attribute is the Spectrum's: ink, paper and bright. Bit 7, the Spectrum's flash bit, makes the cell transparent: the core's picture shows and the tile is not drawn.
+- Its 4 KB memory is one block RAM port for the microcontroller, which writes it, and one for the video side, which reads each cell's tile row and attribute during the cell before it.
+
+The microcontroller carries the font: the ZX Spectrum character set, with an up arrow at 0x5E, `£` at 0x60 and `©` at 0x7F, as tile codes 32 to 127, plus tile 1, the diagonal half cell that draws the menu's colour stripes. The glyphs come from Daniel Hepper's `font8x8` (public domain).
+
+The core's folder `/machines/<dir>/` holds `shell.cfg`, which the tool makes. At start the microcontroller looks for it, by the short name `dir` that the tool puts into the shell. With no `shell.cfg` there is no HUD: the core starts and DRIVE does nothing. The core starts at once in either case.
+
+DRIVE opens and closes the menu. The arrow keys or pad directions move, Enter or pad fire selects, Space or the pad's second button goes back, and back from the menu closes it. The menu is a box in the style of the ZX Spectrum 128K menu: a black title bar with the core's name and four colour stripes, the items on white and the chosen one on cyan.
+
+- **Reset core**: the same as a short press of RESET.
+- **Exit to Next**: reboots from flash slot 0, the same as a long hold of RESET.
+- **About**: the shell version, the core's name and version, and the board.
+
+While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 0, `keyb_col` reads all 1, and `ps2_key` does not change.
+
+`shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. The microcontroller skips record types it does not know.
 
 ## Board pins
 
@@ -272,6 +304,8 @@ On Issue 4 and 5, `XADC_VP` and `XADC_VN` are not ports: they are dedicated anal
 `ps2_clk_io` and `ps2_data_io`, the bidirectional pins whose input side the shell reads, have an explicit `IOBUF` each in the board tops: with the output held off, ISE cannot find the pad net of an inferred one by name. The other bidirectional pins are inferred, so an input side nothing reads is trimmed.
 
 ## RESET
+
+The HUD menu's Reset core and Exit to Next do the same as these.
 
 - A press of under one second resets the core when the button is released.
 - A hold of one second or more reboots the FPGA from flash slot 0, the anti-brick core, when the button is released.
@@ -292,7 +326,7 @@ Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 
 - Four ramps along the bottom: red, green, blue and grey, each in eight steps, one for each RGB333 level.
 - A white line on the outermost pixels, with a black line just inside it.
 
-Kitchen Sink builds with all three keyboard views and `nmi = core`.
+Kitchen Sink builds with all three keyboard views and `nmi = core`. Its folder on the SD card is `/machines/kitchen/`.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
 
@@ -307,7 +341,7 @@ The board logic comes from the ZX Spectrum Next core, <https://gitlab.com/Spectr
 - `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
 - `md6_joystick_connector_x2.vhd` (both pad ports), from `cores/zxnext/src/input/`
 
-The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table, which is LUT RAM on purpose. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
+The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table and the microcontroller's register file, which are LUT RAM on purpose. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
 
 SERV comes from <https://github.com/olofk/serv> at commit `f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8`. The files in `shell/upstream/serv/` are unchanged copies from its `rtl/` directory, with its ISC licence in `shell/upstream/serv/LICENSE`. The shell uses `serv_top` and `serv_rf_ram_if` with its own register file RAM, in place of SERV's `serv_rf_top`. ISE does not accept `$clog2`, so `tools/serv_ise.py` writes `shell/serv_ise/serv_rf_ram_if.v`, the one file that uses it, with each `$clog2` replaced by its value for the shell's SERV build. Nothing else in that copy changes.
 

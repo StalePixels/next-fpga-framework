@@ -3,7 +3,8 @@
 --
 -- The shell's microcontroller: SERV (RISC-V RV32I, bit-serial, no CSRs) with
 -- its register file in LUT RAM, an 8 KB RAM for program and data, an SPI
--- port for the SD card on chip select 0, a counter and a settings register.
+-- port for the SD card on chip select 0, a counter, a settings register,
+-- the HUD's menu input and control, and the HUD memory's write port.
 --
 -- The RAM is four 2048 x 8 byte lanes, each a block RAM, loaded with the
 -- program (shell_mcu_program_pkg) by the bitstream. SERV fetches on one
@@ -19,6 +20,14 @@
 --               (i_clk / 2; otherwise i_clk / 32)
 --   0x80000008  counter: i_clk cycles, read only
 --   0x8000000C  settings: bits 4..0 to o_settings
+--   0x80000010  menu input, read only: i_input
+--   0x80000014  HUD control: bits 2..0 to o_control
+--   0x80000018  the core's folder name, characters 0 to 3 (CORE_DIR), read
+--               only
+--   0x8000001C  the core's folder name, characters 4 to 7, read only
+--   0x80000020  the board: 2, 4 or 5, read only
+--   0x40000000  HUD memory, 4 KB, byte stores only (o_hud_*); reads give
+--               nothing useful
 --
 -- Everything is on i_clk. i_reset holds SERV at its reset address.
 
@@ -27,8 +36,12 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 use work.shell_mcu_program_pkg.all;
+use work.shell_hud_pkg.all;
 
 entity shell_mcu is
+   generic (
+      BOARD      : natural
+   );
    port (
       i_clk      : in  std_logic;
       i_reset    : in  std_logic;
@@ -38,7 +51,14 @@ entity shell_mcu is
       o_sd_mosi  : out std_logic;
       i_sd_miso  : in  std_logic;
 
-      o_settings : out std_logic_vector(4 downto 0)
+      o_settings : out std_logic_vector(4 downto 0);
+
+      i_input    : in  std_logic_vector(6 downto 0);
+      o_control  : out std_logic_vector(2 downto 0);
+
+      o_hud_we   : out std_logic := '0';
+      o_hud_addr : out std_logic_vector(11 downto 0) := (others => '0');
+      o_hud_data : out std_logic_vector(7 downto 0) := (others => '0')
    );
 end entity;
 
@@ -169,6 +189,7 @@ architecture rtl of shell_mcu is
    signal spi_fast  : std_logic := '0';
    signal counter   : unsigned(31 downto 0) := (others => '0');
    signal settings  : std_logic_vector(4 downto 0) := "00111";
+   signal control   : std_logic_vector(2 downto 0) := "000";
 
 begin
 
@@ -269,7 +290,7 @@ begin
       signal a_ad : natural range 0 to MCU_RAM_WORDS - 1;
       signal b_ad : natural range 0 to MCU_RAM_WORDS - 1;
    begin
-      we   <= dbus_cyc and dbus_we and dbus_sel(lane) and not dbus_adr(31) and not dbus_ack;
+      we   <= dbus_cyc and dbus_we and dbus_sel(lane) and not dbus_adr(31) and not dbus_adr(30) and not dbus_ack;
       a_ad <= to_integer(unsigned(ibus_adr(12 downto 2)));
       b_ad <= to_integer(unsigned(dbus_adr(12 downto 2)));
       process (i_clk)
@@ -287,6 +308,28 @@ begin
    end generate;
 
    dbus_rdt <= io_rdt when io_sel = '1' else ram_rdt;
+
+   -- HUD memory: the byte lane a store selects
+   process (i_clk)
+   begin
+      if rising_edge(i_clk) then
+         o_hud_we <= dbus_cyc and dbus_we and dbus_adr(30) and not dbus_adr(31) and not dbus_ack;
+         o_hud_addr(11 downto 2) <= dbus_adr(11 downto 2);
+         if dbus_sel(1) = '1' then
+            o_hud_addr(1 downto 0) <= "01";
+            o_hud_data <= dbus_dat(15 downto 8);
+         elsif dbus_sel(2) = '1' then
+            o_hud_addr(1 downto 0) <= "10";
+            o_hud_data <= dbus_dat(23 downto 16);
+         elsif dbus_sel(3) = '1' then
+            o_hud_addr(1 downto 0) <= "11";
+            o_hud_data <= dbus_dat(31 downto 24);
+         else
+            o_hud_addr(1 downto 0) <= "00";
+            o_hud_data <= dbus_dat(7 downto 0);
+         end if;
+      end if;
+   end process;
 
    process (i_clk)
    begin
@@ -313,20 +356,31 @@ begin
 
          counter <= counter + 1;
 
-         case dbus_adr(3 downto 2) is
-            when "00" =>
-               io_rdt <= (others => '0');
+         io_rdt <= (others => '0');
+         case dbus_adr(5 downto 2) is
+            when "0000" =>
                io_rdt(7 downto 0) <= spi_shift;
                if spi_bits /= 0 then
                   io_rdt(8) <= '1';
                end if;
-            when "01" =>
-               io_rdt <= (1 => spi_fast, 0 => spi_cs, others => '0');
-            when "10" =>
+            when "0001" =>
+               io_rdt(1 downto 0) <= spi_fast & spi_cs;
+            when "0010" =>
                io_rdt <= std_logic_vector(counter);
-            when others =>
-               io_rdt <= (others => '0');
+            when "0011" =>
                io_rdt(4 downto 0) <= settings;
+            when "0100" =>
+               io_rdt(6 downto 0) <= i_input;
+            when "0101" =>
+               io_rdt(2 downto 0) <= control;
+            when "0110" =>
+               io_rdt <= CORE_DIR(31 downto 0);
+            when "0111" =>
+               io_rdt <= CORE_DIR(63 downto 32);
+            when "1000" =>
+               io_rdt(3 downto 0) <= std_logic_vector(to_unsigned(BOARD, 4));
+            when others =>
+               null;
          end case;
 
          -- SPI mode 0, MSB first: MISO is taken on the rising edge of
@@ -348,16 +402,18 @@ begin
          end if;
 
          if io_we then
-            case dbus_adr(3 downto 2) is
-               when "00" =>
+            case dbus_adr(5 downto 2) is
+               when "0000" =>
                   spi_shift <= dbus_dat(7 downto 0);
                   spi_bits  <= 8;
                   spi_div   <= (others => '0');
-               when "01" =>
+               when "0001" =>
                   spi_cs   <= dbus_dat(0);
                   spi_fast <= dbus_dat(1);
-               when "11" =>
+               when "0011" =>
                   settings <= dbus_dat(4 downto 0);
+               when "0101" =>
+                  control <= dbus_dat(2 downto 0);
                when others =>
                   null;
             end case;
@@ -369,6 +425,7 @@ begin
             spi_cs   <= '0';
             spi_fast <= '0';
             settings <= "00111";
+            control  <= "000";
          end if;
       end if;
    end process;
@@ -377,5 +434,6 @@ begin
    o_sd_sclk  <= spi_sclk;
    o_sd_mosi  <= spi_shift(7);
    o_settings <= settings;
+   o_control  <= control;
 
 end architecture;

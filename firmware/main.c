@@ -2,19 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Reads the Next's machine settings from /machines/next/config.ini on the
- * SD card (SPI, chip select 0, FAT32) and hands them to the shell.
+ * SD card (SPI, chip select 0, FAT32) and hands them to the shell, then
+ * runs the HUD when the core's folder /machines/<dir>/ has a shell.cfg.
  */
 
-#include <stdint.h>
-
-#define REG(n) (*(volatile uint32_t *)(0x80000000u + 4u * (n)))
-#define SPI_DATA  REG(0)   /* write: send a byte; read: bits 7..0 received, bit 8 busy */
-#define SPI_CTRL  REG(1)   /* bit 0: chip select 0 active, bit 1: fast clock */
-#define TIMER     REG(2)   /* free-running count of microcontroller clocks */
-#define SETTINGS  REG(3)   /* settings and status for the shell */
-
-#define CLK_HZ    12500000u
-#define MS(n)     ((n) * (CLK_HZ / 1000u))
+#include "mcu.h"
 
 #define S_SCANDOUBLER 0x01u
 #define S_60HZ        0x02u
@@ -241,7 +233,9 @@ static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
 int main(void)
 {
     uint32_t set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND;
-    uint32_t c, size;
+    uint32_t m = 0, c, size = 0, cfg = 0;
+    char dir[12];
+    int i;
 
     SETTINGS = set;
     if (sd_init()) {
@@ -249,13 +243,26 @@ int main(void)
         c = fat_init();
         if (c) {
             set |= S_FAT32;
-            if ((c = find(c, "MACHINES   ", &size)) &&
-                (c = find(c, "NEXT       ", &size)) &&
+            m = find(c, "MACHINES   ", &size);
+            if (m && (c = find(m, "NEXT       ", &size)) &&
                 (c = find(c, "CONFIG  INI", &size)))
                 set = read_config(c, size, set);
         }
     }
     SETTINGS = set;
+
+    /* the core's folder, by the short name the shell holds for it */
+    for (i = 0; i < 4; i++) {
+        dir[i] = (char)(DIR_LO >> (8 * i));
+        dir[i + 4] = (char)(DIR_HI >> (8 * i));
+    }
+    dir[8] = dir[9] = dir[10] = ' ';
+    dir[11] = 0;
+    if (m && (c = find(m, dir, &size)) && (c = find(c, "SHELL   CFG", &size)) &&
+        read_sector(cluster_lba(c)))
+        cfg = size < 512 ? size : 512;
+    if (cfg)
+        hud_run(buf, cfg);
     for (;;)
         ;
 }

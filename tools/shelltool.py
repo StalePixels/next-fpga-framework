@@ -13,10 +13,15 @@ an overlay replaces the same key in core.ini), and writes into
     shell_video_pkg.vhd     HDMI timing and scaling for the core's video
     shell_audio_pkg.vhd     audio settings: HDMI audio, the sample rate converter
     shell_input_pkg.vhd     input settings: keyboard views, NMI
+    shell_hud_pkg.vhd       the HUD's place in the core's picture, the core's
+                            folder on the SD card
     issueN/shell_clocks.vhd one clock module per board, from the 50 MHz input,
                             and the board's constant HDMI packets
     sources.txt             the core's HDL files, relative to <core-dir>
     clocks.txt              the clock and HDMI settings chosen for each board
+
+and <core-dir>/build/out/shell.cfg, the shell's config file for the core's
+folder on the SD card.
 """
 
 import argparse
@@ -50,6 +55,16 @@ HDMI_PIXEL_DELAY_NS = 0.5
 
 # Keyboard views a core can ask for in core.ini [input] views.
 INPUT_VIEWS = ("matrix", "event", "pad")
+
+# The HUD: 32 x 24 cells of 8 x 8 pixels.
+HUD_W, HUD_H = 256, 192
+
+# shell.cfg: magic, format version, then records of type, length and data,
+# ending with type 0.
+SHELL_CFG_MAGIC = b"SPSH"
+SHELL_CFG_VERSION = 1
+CFG_CORE_NAME = 1      # the core's name, tile codes
+CFG_CORE_VERSION = 2   # the core's version, tile codes
 
 # HDMI audio sample rate, and the N that HDMI recommends for it
 # (128 * fs / 1000).
@@ -172,7 +187,50 @@ def read_core(core_dir, overlays):
         raise ToolError(f"{path}: [input] nmi must be core or shell")
     audio["views"] = set(views)
     audio["nmi"] = nmi
-    return clocks, video, audio, files
+    core = {}
+    for key in ("name", "version", "dir"):
+        value = ini["core"].get(key, "").strip()
+        if not value:
+            raise ToolError(f"{path}: [core] has no {key}")
+        core[key] = value
+    if not (len(core["dir"]) <= 8 and all(c.isascii() and (c.isalnum() or c in "_-")
+                                          for c in core["dir"])):
+        raise ToolError(f"{path}: [core] dir must be 1 to 8 letters, digits, _ or -: "
+                        f"the SD card folder /machines/<dir>/ is found by its short name")
+    for key in ("name", "version"):
+        core[key + "_tiles"] = tile_codes(path, key, core[key])
+    if video["h_visible"] < HUD_W or video["v_visible"] < HUD_H:
+        raise ToolError(f"{path}: [video] the visible picture is smaller than the "
+                        f"{HUD_W} x {HUD_H} HUD")
+    return clocks, video, audio, files, core
+
+
+def tile_codes(path, key, text):
+    """Text as HUD tile codes: the ZX Spectrum character set, in which
+    0x5E is an up arrow, 0x60 the pound sign and 0x7F the copyright sign."""
+    codes = []
+    for c in text:
+        if c == "\u00a3":
+            codes.append(0x60)
+        elif c == "\u00a9":
+            codes.append(0x7F)
+        elif 32 <= ord(c) <= 126 and c not in "^`":
+            codes.append(ord(c))
+        else:
+            raise ToolError(f"{path}: [core] {key}: '{c}' is not in the HUD's "
+                            f"character set")
+    if len(codes) > 255:
+        raise ToolError(f"{path}: [core] {key} is too long")
+    return bytes(codes)
+
+
+def shell_cfg(core):
+    data = bytearray(SHELL_CFG_MAGIC) + bytes([SHELL_CFG_VERSION])
+    for kind, tiles in ((CFG_CORE_NAME, core["name_tiles"]),
+                        (CFG_CORE_VERSION, core["version_tiles"])):
+        data += bytes([kind, len(tiles)]) + tiles
+    data += bytes([0])
+    return bytes(data)
 
 
 def solve_audio_ncts(pix_hz):
@@ -859,8 +917,26 @@ end package;
 """
 
 
+def vhdl_hud_pkg(video, core, src):
+    name = core["dir"].upper().ljust(8)
+    bits = "".join(f"{ord(c):08b}" for c in reversed(name))
+    return f"""{HEADER.format(src=src)}
+library ieee;
+use ieee.std_logic_1164.all;
+
+package shell_hud_pkg is
+   -- the HUD's top left pixel in the core's visible picture
+   constant HUD_X0   : natural := {(video['h_visible'] - HUD_W) // 2};
+   constant HUD_Y0   : natural := {(video['v_visible'] - HUD_H) // 2};
+   -- the core's folder /machines/<dir>/ on the SD card, as a FAT short name
+   -- padded with spaces, character 0 in bits 7..0: "{name}"
+   constant CORE_DIR : std_logic_vector(63 downto 0) := "{bits}";
+end package;
+"""
+
+
 def prepare(core_dir, overlays):
-    clocks, video, audio, files = read_core(core_dir, overlays)
+    clocks, video, audio, files, core = read_core(core_dir, overlays)
     vplan = plan_video(video, clocks[0][1])
     gen = core_dir / "build" / "gen"
     gen.mkdir(parents=True, exist_ok=True)
@@ -869,7 +945,11 @@ def prepare(core_dir, overlays):
     (gen / "shell_video_pkg.vhd").write_text(vhdl_video_pkg(vplan, src))
     (gen / "shell_audio_pkg.vhd").write_text(vhdl_audio_pkg(audio, src))
     (gen / "shell_input_pkg.vhd").write_text(vhdl_input_pkg(audio, src))
+    (gen / "shell_hud_pkg.vhd").write_text(vhdl_hud_pkg(video, core, src))
     (gen / "sources.txt").write_text("".join(f + "\n" for f in files))
+    out = core_dir / "build" / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "shell.cfg").write_bytes(shell_cfg(core))
     frame_pixels = vplan["h_total"] * vplan["v_total"]
     report = [f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "
               f"{vplan['width']} x {vplan['lines']} shown {vplan['scale']}x from line "

@@ -17,6 +17,12 @@
 -- read them, and when it cannot, the three settings are 1. The VGA scan
 -- doubler follows scandoubler, and hdmisound 0 mutes HDMI audio.
 --
+-- The microcontroller also runs the HUD (shell_hud), which mixes into the
+-- core's picture before the VGA and HDMI paths. While the HUD is open the
+-- core gets no pad or keyboard input. The menu reads the arrow keys, Enter,
+-- Space and DRIVE, and both pads. The menu's Reset core and Exit to Next
+-- act as a short press and a long hold of RESET.
+--
 -- Input: both pad ports into joystick_0 and joystick_1 (the upstream
 -- md6_joystick_connector_x2), and the matrix and PS/2 keyboards into the
 -- key-state table and its views (shell_input_pkg), with NMI as the combo
@@ -27,9 +33,10 @@
 -- report of the same (Synth 8-7129) is lowered to a note in
 -- shell/boards/vivado_build.tcl for i_board only.
 --
--- The core is held in reset until the clock module locks, and for
--- RESET_PULSE_MS after a short press of RESET. o_reboot rises after a long
--- press; the board top then reboots the FPGA from flash slot 0.
+-- The core is held in reset until the clock module locks, for
+-- RESET_PULSE_MS after a short press of RESET, and while the menu's Reset
+-- core holds it. o_reboot rises after a long press, or from the menu's Exit
+-- to Next; the board top then reboots the FPGA from flash slot 0.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -43,7 +50,8 @@ use work.shell_keys_pkg.all;
 
 entity shell_main is
    generic (
-      SHELL_CLK_HZ  : positive
+      SHELL_CLK_HZ  : positive;
+      BOARD         : natural          -- 2, 4 or 5
    );
    port (
       i_clk_core    : in  std_logic_vector(CORE_CLOCKS - 1 downto 0);
@@ -115,7 +123,7 @@ architecture rtl of shell_main is
    signal joystick_0     : std_logic_vector(31 downto 0);
    signal joystick_1     : std_logic_vector(31 downto 0);
    signal rows_oe        : std_logic_vector(MATRIX_ROWS - 1 downto 0);
-   signal ps2_key        : std_logic_vector(10 downto 0);
+   signal ps2_key        : std_logic_vector(10 downto 0) := (others => '0');
    signal keyb_row       : std_logic_vector(MATRIX_ROWS - 1 downto 0);
    signal keyb_col       : std_logic_vector(MATRIX_COLS - 1 downto 0);
    signal nmi_press      : std_logic;
@@ -128,6 +136,30 @@ architecture rtl of shell_main is
    signal sd_cs_n        : std_logic;
    signal sd_sclk        : std_logic;
    signal sd_mosi        : std_logic;
+   signal mcu_control    : std_logic_vector(2 downto 0);
+   signal button_reboot  : std_logic;
+
+   -- keyboard
+   signal matrix_state   : std_logic_vector(MATRIX_KEYS + COMBOS - 1 downto 0);
+   signal nmi_alone      : std_logic;
+   signal ps2_valid      : std_logic;
+   signal ps2_k          : key_t;
+   signal ps2_down       : std_logic;
+   signal ps2_key_t      : std_logic_vector(10 downto 0);
+   signal matrix_v       : std_logic_vector(MATRIX_KEYS - 1 downto 0);
+   signal pad_v          : std_logic_vector(4 downto 0);
+   signal hud_keys       : std_logic_vector(5 downto 0);
+
+   -- HUD
+   signal menu_core      : std_logic_vector(6 downto 0) := (others => '0');
+   signal menu_input     : std_logic_vector(6 downto 0);   -- on i_clk_shell
+   signal hud_open       : std_logic;                      -- on i_clk_core(0)
+   signal hud_we         : std_logic;
+   signal hud_addr       : std_logic_vector(11 downto 0);
+   signal hud_data       : std_logic_vector(7 downto 0);
+   signal mix_r          : std_logic_vector(7 downto 0);
+   signal mix_g          : std_logic_vector(7 downto 0);
+   signal mix_b          : std_logic_vector(7 downto 0);
 
 begin
 
@@ -150,15 +182,17 @@ begin
       i_reset      => shell_reset,
       i_button_n   => i_board.btn_reset_n,
       o_core_reset => button_reset,
-      o_reboot     => o_reboot
+      o_reboot     => button_reboot
    );
+
+   o_reboot <= button_reboot or mcu_control(2);
 
    -- one register in the shell clock domain, so the synchroniser below
    -- takes a register output and nothing else
    process (i_clk_shell)
    begin
       if rising_edge(i_clk_shell) then
-         core_reset_req <= shell_reset or button_reset;
+         core_reset_req <= shell_reset or button_reset or mcu_control(1);
       end if;
    end process;
 
@@ -195,10 +229,12 @@ begin
    );
 
    ------------------------------------------------------------------
-   -- microcontroller: the Next's machine settings from the SD card
+   -- microcontroller: the Next's machine settings from the SD card, and
+   -- the HUD
    ------------------------------------------------------------------
 
    mcu : entity work.shell_mcu
+   generic map (BOARD => BOARD)
    port map (
       i_clk      => i_clk_shell,
       i_reset    => shell_reset,
@@ -206,7 +242,12 @@ begin
       o_sd_sclk  => sd_sclk,
       o_sd_mosi  => sd_mosi,
       i_sd_miso  => i_board.sd_miso,
-      o_settings => mcu_settings
+      o_settings => mcu_settings,
+      i_input    => menu_input,
+      o_control  => mcu_control,
+      o_hud_we   => hud_we,
+      o_hud_addr => hud_addr,
+      o_hud_data => hud_data
    );
 
    -- each bit is a level that changes once, after the settings are read
@@ -260,123 +301,164 @@ begin
    -- keyboard
    ------------------------------------------------------------------
 
-   gen_keyboard : if VIEW_MATRIX or VIEW_EVENT or VIEW_PAD or NMI_TO_CORE generate
-      signal matrix_state : std_logic_vector(MATRIX_KEYS + COMBOS - 1 downto 0);
-      signal nmi_alone   : std_logic;
+   -- the keyboard path is always built: the HUD menu reads the arrow keys,
+   -- Enter and Space from the table whatever views the core uses
+
+   matrix : entity work.shell_matrix_keys
+   generic map (CLK_HZ => CORE_CLOCK_HZ(0))
+   port map (
+      i_clk       => i_clk_core(0),
+      i_cols      => i_board.keyb_col,
+      i_nmi_n     => i_board.btn_multiface_n,
+      o_rows_oe   => rows_oe,
+      o_keys      => matrix_state,
+      o_nmi_alone => nmi_alone
+   );
+
+   ps2 : entity work.shell_ps2_keys
+   generic map (CLK_HZ => CORE_CLOCK_HZ(0))
+   port map (
+      i_clk      => i_clk_core(0),
+      i_ps2_clk  => i_board.ps2_clk_i,
+      i_ps2_data => i_board.ps2_data_i,
+      o_valid    => ps2_valid,
+      o_key      => ps2_k,
+      o_down     => ps2_down
+   );
+
+   table : entity work.shell_key_table
+   port map (
+      i_clk       => i_clk_core(0),
+      i_ps2_valid => ps2_valid,
+      i_ps2_key   => ps2_k,
+      i_ps2_down  => ps2_down,
+      i_matrix    => matrix_state,
+      o_ps2_key   => ps2_key_t,
+      o_matrix    => matrix_v,
+      o_pad       => pad_v,
+      o_hud       => hud_keys
+   );
+
+   -- matrix view: a column reads low when any selected row has a key down
+   -- in it. While the HUD is open the core sees no key down.
+   process (keyb_row, matrix_v, hud_open)
+      variable col : std_logic_vector(MATRIX_COLS - 1 downto 0);
    begin
-
-      matrix : entity work.shell_matrix_keys
-      generic map (CLK_HZ => CORE_CLOCK_HZ(0))
-      port map (
-         i_clk       => i_clk_core(0),
-         i_cols      => i_board.keyb_col,
-         i_nmi_n     => i_board.btn_multiface_n,
-         o_rows_oe   => rows_oe,
-         o_keys      => matrix_state,
-         o_nmi_alone => nmi_alone
-      );
-
-      gen_table : if VIEW_MATRIX or VIEW_EVENT or VIEW_PAD generate
-         signal ps2_valid : std_logic;
-         signal ps2_k     : key_t;
-         signal ps2_down  : std_logic;
-         signal matrix_v  : std_logic_vector(MATRIX_KEYS - 1 downto 0);
-         signal pad_v     : std_logic_vector(4 downto 0);
-      begin
-
-         ps2 : entity work.shell_ps2_keys
-         generic map (CLK_HZ => CORE_CLOCK_HZ(0))
-         port map (
-            i_clk      => i_clk_core(0),
-            i_ps2_clk  => i_board.ps2_clk_i,
-            i_ps2_data => i_board.ps2_data_i,
-            o_valid    => ps2_valid,
-            o_key      => ps2_k,
-            o_down     => ps2_down
-         );
-
-         table : entity work.shell_key_table
-         port map (
-            i_clk       => i_clk_core(0),
-            i_ps2_valid => ps2_valid,
-            i_ps2_key   => ps2_k,
-            i_ps2_down  => ps2_down,
-            i_matrix    => matrix_state,
-            o_ps2_key   => ps2_key,
-            o_matrix    => matrix_v,
-            o_pad       => pad_v
-         );
-
-         -- matrix view: a column reads low when any selected row has a key
-         -- down in it
-         process (keyb_row, matrix_v)
-            variable col : std_logic_vector(MATRIX_COLS - 1 downto 0);
-         begin
-            col := (others => '1');
-            for r in 0 to MATRIX_ROWS - 1 loop
-               if keyb_row(r) = '0' then
-                  for c in 0 to MATRIX_COLS - 1 loop
-                     if matrix_v(r * MATRIX_COLS + c) = '1' then
-                        col(c) := '0';
-                     end if;
-                  end loop;
+      col := (others => '1');
+      for r in 0 to MATRIX_ROWS - 1 loop
+         if keyb_row(r) = '0' then
+            for c in 0 to MATRIX_COLS - 1 loop
+               if matrix_v(r * MATRIX_COLS + c) = '1' then
+                  col(c) := '0';
                end if;
             end loop;
-            keyb_col <= col;
-         end process;
+         end if;
+      end loop;
+      if hud_open = '1' then
+         col := (others => '1');
+      end if;
+      keyb_col <= col;
+   end process;
 
-         -- pad view merges into joystick_0
-         joystick_0 <= x"00000" & (joy_left or ("0000000" & pad_v));
+   -- event view: no events reach the core while the HUD is open
+   process (i_clk_core(0))
+   begin
+      if rising_edge(i_clk_core(0)) then
+         if hud_open = '0' then
+            ps2_key <= ps2_key_t;
+         end if;
+      end if;
+   end process;
 
-      end generate;
+   -- pads, with the pad view merged into joystick_0; nothing while the HUD
+   -- is open
+   joystick_0 <= (others => '0') when hud_open = '1' else
+                 x"00000" & (joy_left or ("0000000" & pad_v));
+   joystick_1 <= (others => '0') when hud_open = '1' else
+                 x"00000" & joy_right;
 
-      gen_no_table : if not (VIEW_MATRIX or VIEW_EVENT or VIEW_PAD) generate
-         ps2_key    <= (others => '0');
-         keyb_col   <= (others => '1');
-         joystick_0 <= x"00000" & joy_left;
-      end generate;
-
-      -- NMI pressed and released alone: nmi_press high for 20 ms
-      gen_nmi : if NMI_TO_CORE generate
-         constant NMI_TICKS : positive := CORE_CLOCK_HZ(0) / 50;
-         signal nmi_count : natural range 0 to NMI_TICKS := 0;
+   -- NMI pressed and released alone: nmi_press high for 20 ms
+   gen_nmi : if NMI_TO_CORE generate
+      constant NMI_TICKS : positive := CORE_CLOCK_HZ(0) / 50;
+      signal nmi_count : natural range 0 to NMI_TICKS := 0;
+   begin
+      process (i_clk_core(0))
       begin
-         process (i_clk_core(0))
-         begin
-            if rising_edge(i_clk_core(0)) then
-               if nmi_alone = '1' then
-                  nmi_count <= NMI_TICKS;
-               elsif nmi_count /= 0 then
-                  nmi_count <= nmi_count - 1;
-               end if;
+         if rising_edge(i_clk_core(0)) then
+            if nmi_alone = '1' then
+               nmi_count <= NMI_TICKS;
+            elsif nmi_count /= 0 then
+               nmi_count <= nmi_count - 1;
             end if;
-         end process;
-         nmi_press <= '1' when nmi_count /= 0 else '0';
-      end generate;
-
-      gen_no_nmi : if not NMI_TO_CORE generate
-         nmi_press <= '0';
-      end generate;
-
+         end if;
+      end process;
+      nmi_press <= '1' when nmi_count /= 0 else '0';
    end generate;
 
-   gen_no_keyboard : if not (VIEW_MATRIX or VIEW_EVENT or VIEW_PAD or NMI_TO_CORE) generate
-      ps2_key    <= (others => '0');
-      keyb_col   <= (others => '1');
-      joystick_0 <= x"00000" & joy_left;
-      nmi_press  <= '0';
-      rows_oe    <= (others => '0');
+   gen_no_nmi : if not NMI_TO_CORE generate
+      nmi_press <= '0';
    end generate;
 
-   joystick_1 <= x"00000" & joy_right;
+   ------------------------------------------------------------------
+   -- HUD: menu input to the microcontroller, the overlay
+   ------------------------------------------------------------------
+
+   -- right, left, down, up, select, back, DRIVE: from the keyboard and
+   -- both pads (fire selects, the second button goes back), registered
+   -- before the synchronisers
+   process (i_clk_core(0))
+   begin
+      if rising_edge(i_clk_core(0)) then
+         menu_core(3 downto 0) <= hud_keys(3 downto 0) or joy_left(3 downto 0) or joy_right(3 downto 0);
+         menu_core(4) <= hud_keys(4) or joy_left(4) or joy_right(4);
+         menu_core(5) <= hud_keys(5) or joy_left(5) or joy_right(5);
+         menu_core(6) <= not i_board.btn_divmmc_n;
+      end if;
+   end process;
+
+   gen_menu_sync : for i in 0 to 6 generate
+      menu_sync : entity work.shell_sync
+      port map (
+         i_clk   => i_clk_shell,
+         i_level => menu_core(i),
+         o_level => menu_input(i)
+      );
+   end generate;
+
+   hud_open_sync : entity work.shell_sync
+   port map (
+      i_clk   => i_clk_core(0),
+      i_level => mcu_control(0),
+      o_level => hud_open
+   );
+
+   hud : entity work.shell_hud
+   port map (
+      i_clk      => i_clk_core(0),
+      i_ce_pix   => ce_pix,
+      i_r        => r,
+      i_g        => g,
+      i_b        => b,
+      i_hblank   => hblank,
+      i_vblank   => vblank,
+      i_show     => hud_open,
+      i_mcu_clk  => i_clk_shell,
+      i_mcu_we   => hud_we,
+      i_mcu_addr => hud_addr,
+      i_mcu_data => hud_data,
+      o_r        => mix_r,
+      o_g        => mix_g,
+      o_b        => mix_b
+   );
+
 
    vga : entity work.shell_vga
    port map (
       i_clk     => i_clk_core(0),
       i_ce_pix  => ce_pix,
-      i_r       => r(7 downto 5),
-      i_g       => g(7 downto 5),
-      i_b       => b(7 downto 5),
+      i_r       => mix_r(7 downto 5),
+      i_g       => mix_g(7 downto 5),
+      i_b       => mix_b(7 downto 5),
       i_hsync   => hsync,
       i_vsync   => vsync,
       i_hblank  => hblank,
@@ -393,9 +475,9 @@ begin
    port map (
       i_clk      => i_clk_core(0),
       i_ce_pix   => ce_pix,
-      i_r        => r,
-      i_g        => g,
-      i_b        => b,
+      i_r        => mix_r,
+      i_g        => mix_g,
+      i_b        => mix_b,
       i_hblank   => hblank,
       i_vblank   => vblank,
       i_clk_hdmi => i_clk_hdmi,
