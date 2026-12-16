@@ -17,6 +17,7 @@ set shell_files [list \
    $shell_dir/common/shell_tmds_channel.vhd \
    $shell_dir/common/shell_hdmi_island.vhd \
    $shell_dir/common/shell_hdmi.vhd \
+   $shell_dir/common/shell_hdmi_out.vhd \
    $shell_dir/common/shell_audio.vhd \
    $shell_dir/common/shell_audio_dac.vhd \
    $shell_dir/common/shell_main.vhd \

@@ -23,7 +23,11 @@
 -- Samples leave signed.
 --
 -- Without the converter (AUDIO_CONVERTER false) the core gives 48 kHz
--- samples, and each request takes AUDIO_L and AUDIO_R as they are.
+-- samples. The shell takes AUDIO_L and AUDIO_R once every
+-- AUDIO_CORE_PERIOD clocks of clk(0), into a short queue in the core clock
+-- domain, and each request takes the next. The HDMI audio rate and the
+-- core's 48 kHz differ by a few parts per million; when that adds up to a
+-- whole sample, one sample repeats or drops.
 --
 -- With the converter, the shell takes AUDIO_L and AUDIO_R once every
 -- AUDIO_CORE_PERIOD clocks of clk(0), the core's own sample rate, and each
@@ -169,12 +173,48 @@ begin
 
    gen_direct : if not AUDIO_CONVERTER generate
 
+      -- The core's samples, taken once every AUDIO_CORE_PERIOD clocks, so
+      -- once per core sample at a fixed point in the core's own timing.
+      -- Each request takes the oldest from a queue of four kept two deep.
+      -- A queue that runs empty gives the last sample again; a full queue
+      -- drops the new sample. Requests that arrive a clock earlier or
+      -- later move the queue level by one either way and back, so only the
+      -- slow difference between the HDMI audio rate and the core's rate
+      -- reaches an empty or full queue: then one sample repeats or drops.
+      type queue_t is array (0 to 3) of std_logic_vector(31 downto 0);
+      signal queue   : queue_t := (others => (others => '0'));
+      signal count   : natural range 0 to 4 := 0;
+      signal started : std_logic := '0';   -- the queue has reached two
+      signal period  : natural range 0 to AUDIO_CORE_PERIOD - 1 := 0;
+
+   begin
+
       process (i_clk)
+         variable q : queue_t;
+         variable n : natural range 0 to 4;
       begin
          if rising_edge(i_clk) then
-            if request = '1' then
-               answer <= std_logic_vector(in_r) & std_logic_vector(in_l);
+            q := queue;
+            n := count;
+            if request = '1' and started = '1' and n > 0 then
+               answer <= q(0);
+               q(0 to 2) := q(1 to 3);
+               n := n - 1;
             end if;
+            if period = AUDIO_CORE_PERIOD - 1 then
+               period <= 0;
+               if n < 4 then
+                  q(n) := std_logic_vector(in_r) & std_logic_vector(in_l);
+                  n := n + 1;
+               end if;
+               if n >= 2 then
+                  started <= '1';
+               end if;
+            else
+               period <= period + 1;
+            end if;
+            queue <= q;
+            count <= n;
             ready <= request;
          end if;
       end process;

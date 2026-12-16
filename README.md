@@ -21,6 +21,7 @@ shell/
     shell_reset_button.vhd
     shell_vga.vhd         scan doubler
     shell_hdmi.vhd        frame-locked HDMI line buffers and timing
+    shell_hdmi_out.vhd    HDMI coding with data islands, or DVI coding
     shell_hdmi_island.vhd HDMI data islands: audio packets and InfoFrames
     shell_tmds_channel.vhd
     shell_audio.vhd       core audio to 48 kHz samples, sample rate converter
@@ -38,7 +39,8 @@ tools/
 cores/
   kitchensink/
     core.ini            build description
-    converter.ini       the same, with the sample rate converter
+    converter.ini       overlay: the sample rate converter on
+    no-hdmi-audio.ini   overlay: HDMI audio off (DVI)
     rtl/                the core's HDL
 ```
 
@@ -60,7 +62,7 @@ vivado -mode batch -source shell/boards/issue4/build.tcl -tclargs cores/kitchens
 vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchensink
 ```
 
-To build Kitchen Sink with the sample rate converter, name the overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini`. The build scripts then build that variant into the same places.
+To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio. The build scripts then build that variant into the same places.
 
 The bitstreams land in `cores/kitchensink/build/out/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
 
@@ -77,7 +79,7 @@ The bitstreams land in `cores/kitchensink/build/out/`. Each build script makes a
 
 Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error.
 
-The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logic, the HDMI pixel clock and five times it for the serialiser, and on Issue 5 a copy of the video clock delayed 3 ns for the VGA DAC. One more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. The tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error.
+The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logic, the HDMI pixel clock and five times it for the serialiser, and on Issue 5 a copy of the video clock delayed 3 ns for the VGA DAC. One more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. On the Spartan-6 the HDMI pixel clock runs about 0.5 ns behind the serialiser clock, which gives the path from the TMDS encoders to the serialiser hold margin. The tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error.
 
 For HDMI audio the tool uses N = 6144, the HDMI recommendation for 48 kHz, and the whole CTS nearest to f_pixel × N / (128 × 48000). Audio samples go out at f_pixel × N / (128 × CTS), which is the rate the display rebuilds from N and CTS. That rate is within a few parts per million of 48 kHz.
 
@@ -102,6 +104,7 @@ v_visible = 240
 [audio]
 sample_rate = 48000
 converter = no
+hdmi = yes
 
 [sources]
 files =
@@ -112,7 +115,7 @@ files =
 
 `[video]` is the core's video timing: the pixel rate in MHz (the rate of `ce_pix`), the total pixels per line and lines per frame, and the visible part of each. The first clock must be a whole multiple, 2 or more, of the pixel rate. The visible width can be up to 512 pixels.
 
-`[audio]` gives the rate in Hz at which the core gives audio samples, and whether the shell's sample rate converter takes them (`yes` or `no`). Without the converter the rate is 48000. With it, the first clock must be a whole multiple of the rate.
+`[audio]` gives the rate in Hz at which the core gives audio samples, whether the shell's sample rate converter takes them (`converter`), and whether HDMI carries audio (`hdmi`), each `yes` or `no`. Without the converter the rate is 48000. Either way, the first clock must be a whole multiple of the rate. Without HDMI audio, HDMI is video only in DVI coding, with no data islands, and the analogue outputs still carry the audio.
 
 `[sources]` lists the core's HDL files relative to the core's directory.
 
@@ -158,7 +161,7 @@ Issue 2 and Issue 4 drive three resistor-ladder bits per channel. Issue 5 drives
 
 ### HDMI
 
-HDMI carries full 24-bit colour in HDMI coding: each active line starts with a video preamble and guard band, and each line has a data island in its horizontal blanking. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
+HDMI carries full 24-bit colour. With HDMI audio on it is in HDMI coding: each active line starts with a video preamble and guard band, and each line has a data island in its horizontal blanking. With HDMI audio off it is in DVI coding: video and syncs only. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
 
 - The core's visible pixels go into a four-line buffer in block RAM.
 - Each core line shows on a whole number of HDMI lines, centred vertically.
@@ -167,14 +170,14 @@ HDMI carries full 24-bit colour in HDMI coding: each active line starts with a v
 - When a core frame starts away from the wait point, at power-on or after a core restarts its video, the next HDMI frame starts early and is then locked.
 - When no core frame comes within one HDMI line of waiting, the HDMI frame carries on, so the display keeps a signal while a core is held in reset.
 
-Each data island holds two packets. The first carries up to four audio samples, or is a null packet. The second carries audio clock regeneration (N and CTS) about once a millisecond, the AVI InfoFrame and the audio InfoFrame once a frame each, or a null packet. The AVI InfoFrame gives RGB, full range, 4:3 and the CEA video code (2 for 480p, 17 for 576p). The audio InfoFrame gives two channels.
+With HDMI audio on, each data island holds two packets. The first carries up to four audio samples, or is a null packet. The second carries audio clock regeneration (N and CTS) about once a millisecond, the AVI InfoFrame and the audio InfoFrame once a frame each, or a null packet. The AVI InfoFrame gives RGB, full range, 4:3 and the CEA video code (2 for 480p, 17 for 576p). The audio InfoFrame gives two channels.
 
 ## Audio
 
-The shell sends the core's audio at 48 kHz to HDMI and to the left and right analogue outputs. HDMI audio is always on.
+The shell sends the core's audio at 48 kHz to the left and right analogue outputs, and to HDMI when HDMI audio is on.
 
-- Each output sample is a request from the HDMI side to the core side. Without the converter, a request takes `AUDIO_L` and `AUDIO_R` as they are.
-- The 48 kHz of HDMI audio comes from the HDMI pixel clock, through N and CTS. A core's own 48 kHz comes from the core's clock, and the two differ by a few parts per million. Without the converter, when a request falls next to the moment a core changes its sample, the request can take either the old or the new sample. With the rates of Kitchen Sink this happens for a few milliseconds every 2 to 5 seconds, and samples repeat or skip in that time. The converter takes the core's samples on the core's own clock, so it has no such moments. A core that makes 48 kHz samples can use it with `sample_rate = 48000`.
+- Each output sample is a request from the HDMI side to the core side, at the rate HDMI audio uses, f_pixel × N / (128 × CTS).
+- Without the converter, the shell takes `AUDIO_L` and `AUDIO_R` once per core sample, at a fixed point in the core's own timing, into a four-sample queue kept two deep, and each request takes the next. This rate and a core's own 48 kHz differ by a few parts per million. When that difference adds up to a whole sample, one sample repeats (queue empty) or drops (queue full): for Kitchen Sink, about every 2 to 5 seconds.
 - With the converter, the shell takes `AUDIO_L` and `AUDIO_R` at the core's sample rate and gives each request the straight line between the last two of those samples. The output runs one core sample behind.
 - HDMI audio is 2-channel 16-bit PCM in IEC 60958 frames, with consumer channel status for 48 kHz.
 - The analogue outputs come from a first-order delta-sigma DAC per channel, clocked at the HDMI pixel clock, through the board's RC filter. The internal speaker pin stays at its idle level.
@@ -201,7 +204,7 @@ Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 
 - Four ramps along the bottom: red, green, blue and grey, each in eight steps, one for each RGB333 level.
 - A white line on the outermost pixels, with a black line just inside it.
 
-Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz.
+Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
 
 ## Upstream files
 

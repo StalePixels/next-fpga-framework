@@ -25,9 +25,9 @@
 -- x * HDMI_SRC_WIDTH / 720, rounded down. Outside the picture the active
 -- area is black.
 --
--- Output: TMDS symbols for the three channels in HDMI coding: each active
--- line has its video preamble and guard band, and each line has a data
--- island with audio and InfoFrames (shell_hdmi_island). Syncs are active
+-- Output: the generator's position (o_h, o_v) and syncs (o_hs_0, o_vs_0),
+-- and one clock later the picture (o_rgb_1, o_de_1) and syncs (o_hs_1,
+-- o_vs_1), for shell_hdmi_out or shell_dvi_out to encode. Syncs are active
 -- low, as CEA-861 480p and 576p need.
 --
 -- The four lines and 512 pixels per line are the limits that
@@ -38,7 +38,6 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 use work.shell_video_pkg.all;
-use work.shell_tmds_pkg.all;
 
 entity shell_hdmi is
    port (
@@ -52,13 +51,15 @@ entity shell_hdmi is
       i_vblank   : in  std_logic;
 
       -- HDMI side
-      i_clk_hdmi     : in  std_logic;
-      i_sample_valid : in  std_logic;   -- 48 kHz audio, on i_clk_hdmi
-      i_sample_l     : in  std_logic_vector(15 downto 0);
-      i_sample_r     : in  std_logic_vector(15 downto 0);
-      o_tmds_r   : out std_logic_vector(9 downto 0);
-      o_tmds_g   : out std_logic_vector(9 downto 0);
-      o_tmds_b   : out std_logic_vector(9 downto 0)
+      i_clk_hdmi : in  std_logic;
+      o_h        : out natural range 0 to HDMI_H_TOTAL - 1;
+      o_v        : out natural range 0 to HDMI_V_TOTAL - 1;
+      o_hs_0     : out std_logic;
+      o_vs_0     : out std_logic;
+      o_rgb_1    : out std_logic_vector(23 downto 0);
+      o_de_1     : out std_logic;
+      o_hs_1     : out std_logic;
+      o_vs_1     : out std_logic
    );
 end entity;
 
@@ -107,19 +108,6 @@ architecture rtl of shell_hdmi is
    signal hs_1       : std_logic := '1';
    signal vs_1       : std_logic := '1';
    signal pic_1      : std_logic := '0';
-   signal vpre_0, vguard_0, frame_0 : std_logic;
-   signal vpre_1     : std_logic := '0';
-   signal vguard_1   : std_logic := '0';
-   signal ipre_1     : std_logic;
-   signal iguard_1   : std_logic;
-   signal idata_1    : std_logic;
-   signal aux0_1     : std_logic_vector(3 downto 0);
-   signal aux1_1     : std_logic_vector(3 downto 0);
-   signal aux2_1     : std_logic_vector(3 downto 0);
-   signal mode_1     : tmds_mode_t;
-   signal ctl0_1     : std_logic_vector(1 downto 0);
-   signal ctl1_1     : std_logic_vector(1 downto 0);
-   signal ctl2_1     : std_logic_vector(1 downto 0);
    signal rgb_1      : std_logic_vector(23 downto 0);
 
 begin
@@ -256,13 +244,6 @@ begin
    vs_0  <= '0' when (v > VS_FROM or (v = VS_FROM and h >= HDMI_H_SYNC_START)) and
                      (v < VS_TO or (v = VS_TO and h < HDMI_H_SYNC_START)) else '1';
 
-   -- the video preamble and guard band end the line before each active line
-   vpre_0   <= '1' when (v = HDMI_V_TOTAL - 1 or v < HDMI_V_ACTIVE - 1) and
-                        h >= HDMI_H_TOTAL - 10 and h < HDMI_H_TOTAL - 2 else '0';
-   vguard_0 <= '1' when (v = HDMI_V_TOTAL - 1 or v < HDMI_V_ACTIVE - 1) and
-                        h >= HDMI_H_TOTAL - 2 else '0';
-   frame_0  <= '1' when v = HDMI_V_ACTIVE and h = 0 else '0';
-
    raddr <= rline & rx;
 
    process (i_clk_hdmi)
@@ -273,61 +254,18 @@ begin
          pic_1 <= pic_0;
          hs_1  <= hs_0;
          vs_1  <= vs_0;
-         vpre_1   <= vpre_0;
-         vguard_1 <= vguard_0;
       end if;
    end process;
 
    rgb_1 <= rdata when pic_1 = '1' else (others => '0');
 
-   ------------------------------------------------------------------
-   -- TMDS
-   ------------------------------------------------------------------
-
-   island : entity work.shell_hdmi_island
-   port map (
-      i_clk          => i_clk_hdmi,
-      i_h            => h,
-      i_hs           => hs_0,
-      i_vs           => vs_0,
-      i_frame        => frame_0,
-      i_sample_valid => i_sample_valid,
-      i_sample_l     => i_sample_l,
-      i_sample_r     => i_sample_r,
-      o_preamble     => ipre_1,
-      o_guard        => iguard_1,
-      o_data         => idata_1,
-      o_aux0         => aux0_1,
-      o_aux1         => aux1_1,
-      o_aux2         => aux2_1
-   );
-
-   mode_1 <= TMDS_VIDEO  when de_1 = '1' else
-             TMDS_VGUARD when vguard_1 = '1' else
-             TMDS_ISLAND when idata_1 = '1' else
-             TMDS_IGUARD when iguard_1 = '1' else
-             TMDS_CONTROL;
-
-   -- control bits: channel 0 VSync and HSync; channel 1 CTL1 and CTL0;
-   -- channel 2 CTL3 and CTL2. Video preamble CTL3..0 = 0001, data island
-   -- preamble 0101.
-   ctl0_1 <= vs_1 & hs_1;
-   ctl1_1 <= '0' & (vpre_1 or ipre_1);
-   ctl2_1 <= '0' & ipre_1;
-
-   enc_b : entity work.shell_tmds_channel
-   generic map (CHANNEL => 0)
-   port map (i_clk => i_clk_hdmi, i_mode => mode_1, i_data => rgb_1(7 downto 0),
-             i_ctl => ctl0_1, i_aux => aux0_1, o_q => o_tmds_b);
-
-   enc_g : entity work.shell_tmds_channel
-   generic map (CHANNEL => 1)
-   port map (i_clk => i_clk_hdmi, i_mode => mode_1, i_data => rgb_1(15 downto 8),
-             i_ctl => ctl1_1, i_aux => aux1_1, o_q => o_tmds_g);
-
-   enc_r : entity work.shell_tmds_channel
-   generic map (CHANNEL => 2)
-   port map (i_clk => i_clk_hdmi, i_mode => mode_1, i_data => rgb_1(23 downto 16),
-             i_ctl => ctl2_1, i_aux => aux2_1, o_q => o_tmds_r);
+   o_h     <= h;
+   o_v     <= v;
+   o_hs_0  <= hs_0;
+   o_vs_0  <= vs_0;
+   o_rgb_1 <= rgb_1;
+   o_de_1  <= de_1;
+   o_hs_1  <= hs_1;
+   o_vs_1  <= vs_1;
 
 end architecture;

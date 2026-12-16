@@ -5,9 +5,10 @@
 -- core, the VGA, HDMI and audio paths, and the idle levels of the board
 -- pins the shell does not use yet. VGA takes the top three bits of each of
 -- the core's colour channels (RGB333). HDMI takes all 24 bits. Audio goes
--- to HDMI and, through a delta-sigma DAC on the HDMI pixel clock, to the
--- analogue outputs. Each board top wraps this with its clock module, its
--- ICAP reboot logic and its pins.
+-- through a delta-sigma DAC on the HDMI pixel clock to the analogue
+-- outputs, and to HDMI when HDMI_AUDIO is set; without it, HDMI is DVI.
+-- Each board top wraps this with its clock module, its ICAP reboot logic
+-- and its pins.
 --
 -- i_board brings in every input pin. The shell reads only the RESET button
 -- so far. ISE reports each field it does not read (Xst:647) and has no way
@@ -23,6 +24,8 @@ use ieee.std_logic_1164.all;
 
 use work.core_build_pkg.all;
 use work.shell_pins_pkg.all;
+use work.shell_video_pkg.all;
+use work.shell_audio_pkg.all;
 
 entity shell_main is
    generic (
@@ -76,6 +79,15 @@ architecture rtl of shell_main is
    signal dac_l          : std_logic_vector(15 downto 0) := (others => '0');
    signal dac_r          : std_logic_vector(15 downto 0) := (others => '0');
    signal pin_l, pin_r   : std_logic;
+
+   signal hdmi_h         : natural range 0 to HDMI_H_TOTAL - 1;
+   signal hdmi_v         : natural range 0 to HDMI_V_TOTAL - 1;
+   signal hdmi_hs_0      : std_logic;
+   signal hdmi_vs_0      : std_logic;
+   signal hdmi_rgb_1     : std_logic_vector(23 downto 0);
+   signal hdmi_de_1      : std_logic;
+   signal hdmi_hs_1      : std_logic;
+   signal hdmi_vs_1      : std_logic;
    signal hsync, vsync   : std_logic;
    signal hblank, vblank : std_logic;
 
@@ -165,13 +177,50 @@ begin
       i_hblank   => hblank,
       i_vblank   => vblank,
       i_clk_hdmi => i_clk_hdmi,
-      i_sample_valid => sample_valid,
-      i_sample_l     => sample_l,
-      i_sample_r     => sample_r,
-      o_tmds_r   => o_tmds_r,
-      o_tmds_g   => o_tmds_g,
-      o_tmds_b   => o_tmds_b
+      o_h        => hdmi_h,
+      o_v        => hdmi_v,
+      o_hs_0     => hdmi_hs_0,
+      o_vs_0     => hdmi_vs_0,
+      o_rgb_1    => hdmi_rgb_1,
+      o_de_1     => hdmi_de_1,
+      o_hs_1     => hdmi_hs_1,
+      o_vs_1     => hdmi_vs_1
    );
+
+   gen_hdmi_audio : if HDMI_AUDIO generate
+      hdmi_out : entity work.shell_hdmi_out
+      port map (
+         i_clk          => i_clk_hdmi,
+         i_h            => hdmi_h,
+         i_v            => hdmi_v,
+         i_hs_0         => hdmi_hs_0,
+         i_vs_0         => hdmi_vs_0,
+         i_rgb_1        => hdmi_rgb_1,
+         i_de_1         => hdmi_de_1,
+         i_hs_1         => hdmi_hs_1,
+         i_vs_1         => hdmi_vs_1,
+         i_sample_valid => sample_valid,
+         i_sample_l     => sample_l,
+         i_sample_r     => sample_r,
+         o_tmds_r       => o_tmds_r,
+         o_tmds_g       => o_tmds_g,
+         o_tmds_b       => o_tmds_b
+      );
+   end generate;
+
+   gen_dvi : if not HDMI_AUDIO generate
+      dvi_out : entity work.shell_dvi_out
+      port map (
+         i_clk    => i_clk_hdmi,
+         i_rgb_1  => hdmi_rgb_1,
+         i_de_1   => hdmi_de_1,
+         i_hs_1   => hdmi_hs_1,
+         i_vs_1   => hdmi_vs_1,
+         o_tmds_r => o_tmds_r,
+         o_tmds_g => o_tmds_g,
+         o_tmds_b => o_tmds_b
+      );
+   end generate;
 
    audio : entity work.shell_audio
    port map (

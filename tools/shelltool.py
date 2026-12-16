@@ -42,6 +42,10 @@ MAX_ERROR = 0.001
 # frame waits for the core frame for the difference.
 MAX_HDMI_ERROR = 0.0001
 
+# On the Spartan-6 the HDMI pixel clock runs this far behind the serialiser
+# clock, so the encoder-to-serialiser path has hold margin.
+HDMI_PIXEL_DELAY_NS = 0.5
+
 # HDMI audio sample rate, and the N that HDMI recommends for it
 # (128 * fs / 1000).
 HDMI_AUDIO_HZ = 48000
@@ -133,16 +137,20 @@ def read_core(core_dir, overlays):
     if converter not in ("yes", "no"):
         raise ToolError(f"{path}: [audio] converter must be yes or no")
     audio["converter"] = converter == "yes"
-    if audio["converter"]:
-        period = clocks[0][1] / audio["rate"]
-        if abs(period - round(period)) > 1e-9:
-            raise ToolError(f"{path}: [audio] sample_rate must divide the first "
-                            f"clock by a whole number")
-        audio["period"] = round(period)
-    elif audio["rate"] != HDMI_AUDIO_HZ:
+    hdmi = ini["audio"].get("hdmi", "yes").strip().lower()
+    if hdmi not in ("yes", "no"):
+        raise ToolError(f"{path}: [audio] hdmi must be yes or no")
+    audio["hdmi"] = hdmi == "yes"
+    if not audio["converter"] and audio["rate"] != HDMI_AUDIO_HZ:
         raise ToolError(f"{path}: [audio] without the converter, the core gives "
                         f"{HDMI_AUDIO_HZ} Hz samples: set sample_rate = "
                         f"{HDMI_AUDIO_HZ} or converter = yes")
+    # the shell takes the core's samples once every this many clk(0) clocks
+    period = clocks[0][1] / audio["rate"]
+    if abs(period - round(period)) > 1e-9:
+        raise ToolError(f"{path}: [audio] sample_rate must divide the first "
+                        f"clock by a whole number")
+    audio["period"] = round(period)
     files = ini["sources"].get("files", "").split()
     if not files:
         raise ToolError(f"{path}: [sources] lists no files")
@@ -271,8 +279,14 @@ def solve_hdmi_spartan6(vco, target):
     mult = max(x for x in range(5, 65, 5) if f * x <= 1000e6)
     if f * mult < 400e6 or not 19e6 <= f <= 375e6:
         raise ToolError(f"HDMI pixel clock {f / 1e6:g} MHz is out of the PLL's range")
+    # The pixel clock runs HDMI_PIXEL_DELAY_NS behind the serialiser clock,
+    # in the PLL's phase steps of 1/8 VCO period, for hold margin on the
+    # path from the TMDS encoders to the serialiser.
+    step = 45.0 / mult
+    phase = round(HDMI_PIXEL_DELAY_NS * 1e-9 * f * 360.0 / step) * step
     return dict(err=err, feed_div=feed_div, dcm_m=m, dcm_d=d, pix=f,
-                pll_mult=mult, pll_vco=f * mult, tmds_div=mult // 5)
+                pll_mult=mult, pll_vco=f * mult, tmds_div=mult // 5,
+                pix_phase=phase)
 
 
 def solve_hdmi_artix7(board, vco, target):
@@ -579,7 +593,7 @@ begin
       CLKFBOUT_PHASE => 0.000,
       REF_JITTER => 0.100,
       CLKOUT0_DIVIDE => {hdmi['pll_mult']},
-      CLKOUT0_PHASE => 0.000,
+      CLKOUT0_PHASE => {hdmi['pix_phase']:.6f},
       CLKOUT0_DUTY_CYCLE => 0.500,
       CLKOUT1_DIVIDE => {hdmi['tmds_div']},
       CLKOUT1_PHASE => 0.000,
@@ -688,14 +702,19 @@ end package;
 
 def vhdl_audio_pkg(audio, src):
     conv = "true" if audio["converter"] else "false"
-    period = audio.get("period", 1)
+    hdmi = "true" if audio["hdmi"] else "false"
     return f"""{HEADER.format(src=src)}
 package shell_audio_pkg is
+   -- true: HDMI carries audio (HDMI coding with data islands). false: HDMI
+   -- is video only, in DVI coding. The analogue outputs carry audio either
+   -- way.
+   constant HDMI_AUDIO        : boolean  := {hdmi};
    -- true: the shell's sample rate converter takes the core's samples at
    -- AUDIO_SAMPLE_RATE. false: the core gives 48 kHz samples itself.
    constant AUDIO_CONVERTER   : boolean  := {conv};
-   -- clk(0) clocks per core sample, used by the converter
-   constant AUDIO_CORE_PERIOD : positive := {period};
+   -- clk(0) clocks per core sample: the shell takes AUDIO_L and AUDIO_R
+   -- once every this many clocks
+   constant AUDIO_CORE_PERIOD : positive := {audio['period']};
 end package;
 """
 
@@ -750,7 +769,8 @@ def prepare(core_dir, overlays):
               f"{vplan['offset']}, wait line {vplan['wait_line']}, "
               f"pixel clock for an exact frame {vplan['target_hz'] / 1e6:.6f} MHz",
               f"audio: core samples at {audio['rate']} Hz, converter "
-              f"{'on' if audio['converter'] else 'off'}"]
+              f"{'on' if audio['converter'] else 'off'}, HDMI audio "
+              f"{'on' if audio['hdmi'] else 'off'}"]
     for name, board in BOARDS.items():
         plan = plan_board(name, board, clocks, vplan)
         hdmi = plan["hdmi"]
@@ -765,7 +785,9 @@ def prepare(core_dir, overlays):
                       f"{hdmi['feed_hz'] / 1e6:.6f} MHz")
         if board["family"] == "spartan6":
             report.append(f"  DCM_CLKGEN M {hdmi['dcm_m']} D {hdmi['dcm_d']}, PLL_BASE "
-                          f"multiply {hdmi['pll_mult']}, VCO {hdmi['pll_vco'] / 1e6:.3f} MHz")
+                          f"multiply {hdmi['pll_mult']}, VCO {hdmi['pll_vco'] / 1e6:.3f} MHz, "
+                          f"pixel clock phase {hdmi['pix_phase']:.3f} deg "
+                          f"({hdmi['pix_phase'] / 360 * 1e9 / hdmi['pix']:.3f} ns)")
         else:
             report.append(f"  MMCME2_BASE divide {hdmi['mmcm_d']} multiply "
                           f"{hdmi['mmcm_mult']:g}, VCO {hdmi['mmcm_vco'] / 1e6:.3f} MHz, "
