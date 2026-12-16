@@ -25,6 +25,16 @@
 -- BCH parity, sent over 32 pixels: header bit k on channel 0 bit 2,
 -- subpacket bits 2k and 2k+1 on channels 1 and 2.
 --
+-- Slot 1 packets are constant for a build: the preprocessing tool encodes
+-- them, parity included, into PACKET_ROM (shell_packets_pkg), and slot 1
+-- reads them out. Slot 0 builds the audio sample packet as it sends it:
+-- shift registers hold the header and the four subpackets, and the parity
+-- is computed bit by bit behind them. The queue is a 16-entry single-port
+-- memory with at most eight samples in it; slot 0 reads its samples one per
+-- pixel over the packet's first four pixels, while subpacket bits 0 to 7
+-- (the low byte of the left sample, always zero) go out. A sample that
+-- arrives then waits in a register until the memory is free.
+--
 -- i_h, i_hs and i_vs are the timing generator's position and sync levels.
 -- The outputs follow them by one clock.
 
@@ -33,7 +43,7 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 use work.shell_video_pkg.all;
-use work.shell_clocks_pkg.all;
+use work.shell_packets_pkg.all;
 
 entity shell_hdmi_island is
    port (
@@ -64,12 +74,10 @@ architecture rtl of shell_hdmi_island is
    constant P1_START  : natural := HDMI_H_ACTIVE + 46;
    constant TG_START  : natural := HDMI_H_ACTIVE + 78;
 
-   subtype byte_t   is std_logic_vector(7 downto 0);
-   subtype header_t is std_logic_vector(23 downto 0);
-   subtype sub_t    is std_logic_vector(55 downto 0);
-   type    subs_t   is array (0 to 3) of sub_t;
-   type    bytes_t  is array (natural range <>) of byte_t;
-   type    ecc_t    is array (0 to 3) of byte_t;
+   subtype byte_t is std_logic_vector(7 downto 0);
+   type    ecc_t  is array (0 to 3) of byte_t;
+   -- subpacket bits 55..8: bits 7..0 are the left sample's low byte, zero
+   type    sub_t  is array (0 to 3) of std_logic_vector(47 downto 0);
 
    -- BCH parity, generator x^8 + x^7 + x^6 + 1, one bit at a time
    function ecc_next(e : byte_t; b : std_logic) return byte_t is
@@ -81,61 +89,6 @@ architecture rtl of shell_hdmi_island is
       end if;
       return r;
    end function;
-
-   -- InfoFrame: header type, version, length, then payload bytes PB1 on;
-   -- PB0 is the checksum that makes all the bytes sum to zero.
-   function infoframe_header(t, ver, len : natural) return header_t is
-   begin
-      return std_logic_vector(to_unsigned(len, 8)) &
-             std_logic_vector(to_unsigned(ver, 8)) &
-             std_logic_vector(to_unsigned(t, 8));
-   end function;
-
-   function infoframe_subs(hdr : header_t; pb : bytes_t) return subs_t is
-      variable bytes : bytes_t(0 to 27) := (others => x"00");
-      variable sum   : natural := 0;
-      variable s     : subs_t;
-   begin
-      sum := to_integer(unsigned(hdr(7 downto 0))) +
-             to_integer(unsigned(hdr(15 downto 8))) +
-             to_integer(unsigned(hdr(23 downto 16)));
-      for i in pb'range loop
-         bytes(i - pb'low + 1) := pb(i);
-         sum := sum + to_integer(unsigned(pb(i)));
-      end loop;
-      bytes(0) := std_logic_vector(to_unsigned((256 - sum mod 256) mod 256, 8));
-      for i in 0 to 3 loop
-         for j in 0 to 6 loop
-            s(i)(8 * j + 7 downto 8 * j) := bytes(7 * i + j);
-         end loop;
-      end loop;
-      return s;
-   end function;
-
-   -- AVI InfoFrame, version 2: RGB, 4:3 picture, full-range RGB, the VIC
-   constant AVI_HDR  : header_t := infoframe_header(16#82#, 2, 13);
-   constant AVI_SUBS : subs_t := infoframe_subs(AVI_HDR, (
-      x"00",                                             -- PB1: RGB, no bar or scan data
-      x"18",                                             -- PB2: 4:3, active format as picture
-      x"08",                                             -- PB3: RGB full range
-      std_logic_vector(to_unsigned(HDMI_VIC, 8)),        -- PB4: VIC
-      x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00"));
-
-   -- audio InfoFrame, version 1: two channels, the rest from the stream
-   constant AIF_HDR  : header_t := infoframe_header(16#84#, 1, 10);
-   constant AIF_SUBS : subs_t := infoframe_subs(AIF_HDR, (
-      x"01", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00"));
-
-   -- audio clock regeneration: SB1-3 CTS, SB4-6 N, high byte first
-   constant ACR_SUB : sub_t :=
-      std_logic_vector(to_unsigned(HDMI_AUDIO_N mod 256, 8)) &
-      std_logic_vector(to_unsigned(HDMI_AUDIO_N / 256 mod 256, 8)) &
-      std_logic_vector(to_unsigned(HDMI_AUDIO_N / 65536, 8)) &
-      std_logic_vector(to_unsigned(HDMI_AUDIO_CTS mod 256, 8)) &
-      std_logic_vector(to_unsigned(HDMI_AUDIO_CTS / 256 mod 256, 8)) &
-      std_logic_vector(to_unsigned(HDMI_AUDIO_CTS / 65536, 8)) &
-      x"00";
-   constant ACR_HDR  : header_t := x"000001";
 
    -- IEC 60958 consumer channel status: copyright not asserted (bit 2),
    -- channel number 1 or 2 (bits 20, 21), 48 kHz (bit 25), 16-bit word
@@ -160,9 +113,17 @@ architecture rtl of shell_hdmi_island is
       return p;
    end function;
 
-   -- sample queue: entry 0 is the oldest; slot 0 takes entries from 0 up
-   type queue_t is array (natural range <>) of std_logic_vector(31 downto 0);
-   signal queue     : queue_t(0 to 7) := (others => (others => '0'));
+   -- sample queue: q_count samples from entry rd on, right & left
+   type ram_t is array (0 to 15) of std_logic_vector(31 downto 0);
+   signal ram       : ram_t;
+   signal ram_addr  : unsigned(3 downto 0);
+   signal ram_load  : boolean;
+   signal ram_word  : std_logic_vector(31 downto 0);
+   signal pend      : std_logic := '0';
+   signal pend_addr : unsigned(3 downto 0) := (others => '0');
+   signal pend_data : std_logic_vector(31 downto 0) := (others => '0');
+   signal wr        : unsigned(3 downto 0) := (others => '0');
+   signal rd        : unsigned(3 downto 0) := (others => '0');
    signal q_count   : natural range 0 to 8 := 0;
    signal iec_frame : natural range 0 to 191 := 0;
 
@@ -171,83 +132,59 @@ architecture rtl of shell_hdmi_island is
    signal avi_due   : std_logic := '0';
    signal aif_due   : std_logic := '0';
 
-   -- packet being sent: its kind, and for audio the samples, how many,
-   -- and the IEC 60958 frame number of the first. The header and
-   -- subpackets follow from these and constants.
-   type kind_t is (K_NULL, K_AUDIO, K_ACR, K_AVI, K_AIF);
-   signal kind      : kind_t := K_NULL;
-   signal a_samples : queue_t(0 to 3) := (others => (others => '0'));
+   -- slot 0: samples in the packet, the first one's queue entry, the IEC
+   -- 60958 frame number of the next one to load
    signal a_count   : natural range 0 to 4 := 0;
+   signal a_base    : unsigned(3 downto 0) := (others => '0');
    signal a_frame   : natural range 0 to 191 := 0;
-   signal hdr       : header_t;
-   signal subs      : subs_t;
+   signal hdr_sr    : std_logic_vector(23 downto 0) := (others => '0');
    signal ecc_hdr   : byte_t := (others => '0');
+   signal sub_sr    : sub_t := (others => (others => '0'));
    signal ecc_sub   : ecc_t := (others => (others => '0'));
+
+   -- slot 1: the PACKET_ROM packet
+   signal packet    : natural range 0 to 3 := PACKET_NULL;
+
+   -- pixel within the packet, and the PACKET_ROM entry for it
+   signal k         : natural range 0 to 31;
+   signal rom_q     : std_logic_vector(8 downto 0);
+   attribute rom_style : string;
+   attribute rom_style of rom_q : signal is "distributed";
 
 begin
 
-   process (kind, a_samples, a_count, a_frame)
-      variable fr      : natural range 0 to 191;
-      variable l24     : std_logic_vector(23 downto 0);
-      variable r24     : std_logic_vector(23 downto 0);
-      variable cl, cr  : std_logic;
-      variable present : std_logic_vector(3 downto 0);
-      variable block_s : std_logic_vector(3 downto 0);
-      variable s       : subs_t;
+   k <= (i_h - P0_START) mod 32 when i_h >= P0_START and i_h < P0_START + 64 else 0;
+   rom_q <= PACKET_ROM(32 * packet + k);
+
+   -- the queue memory: slot 0 reads over its first four pixels, a waiting
+   -- sample is written at any other time
+   ram_load <= i_h >= P0_START and i_h < P0_START + 4;
+   ram_addr <= a_base + to_unsigned(k mod 4, 4) when ram_load else pend_addr;
+   ram_word <= ram(to_integer(ram_addr));
+
+   process (i_clk)
    begin
-      present := (others => '0');
-      block_s := (others => '0');
-      s := (others => (others => '0'));
-      for i in 0 to 3 loop
-         if i < a_count then
-            fr  := (a_frame + i) mod 192;
-            l24 := a_samples(i)(15 downto 0) & x"00";
-            r24 := a_samples(i)(31 downto 16) & x"00";
-            cl  := channel_status(fr, false);
-            cr  := channel_status(fr, true);
-            present(i) := '1';
-            if fr = 0 then
-               block_s(i) := '1';
-            end if;
-            -- P C U V for right, then left; V and U are 0
-            s(i) := (parity(r24) xor cr) & cr & "00" & (parity(l24) xor cl) & cl & "00" & r24 & l24;
+      if rising_edge(i_clk) then
+         if pend = '1' and not ram_load then
+            ram(to_integer(ram_addr)) <= pend_data;
          end if;
-      end loop;
-      case kind is
-         when K_AUDIO =>
-            hdr  <= block_s & "0000" & "0000" & present & x"02";
-            subs <= s;
-         when K_ACR =>
-            hdr  <= ACR_HDR;
-            subs <= (others => ACR_SUB);
-         when K_AVI =>
-            hdr  <= AVI_HDR;
-            subs <= AVI_SUBS;
-         when K_AIF =>
-            hdr  <= AIF_HDR;
-            subs <= AIF_SUBS;
-         when others =>
-            hdr  <= (others => '0');
-            subs <= (others => (others => '0'));
-      end case;
+      end if;
    end process;
 
    process (i_clk)
-      variable in_pkt  : boolean;
-      variable k       : natural range 0 to 31;
+      variable slot0   : boolean;
+      variable slot1   : boolean;
       variable n       : natural range 0 to 4;
-      variable bch     : std_logic_vector(63 downto 0);
-      variable hbit    : std_logic;
-      variable q       : queue_t(0 to 7);
       variable cnt     : natural range 0 to 8;
+      variable word    : std_logic_vector(31 downto 0);
+      variable cl, cr  : std_logic;
+      variable hbit    : std_logic;
+      variable present : std_logic_vector(3 downto 0);
+      variable block_s : std_logic_vector(3 downto 0);
    begin
       if rising_edge(i_clk) then
-         in_pkt := i_h >= P0_START and i_h < P0_START + 64;
-         if in_pkt then
-            k := (i_h - P0_START) mod 32;
-         else
-            k := 0;
-         end if;
+         slot0 := i_h >= P0_START and i_h < P1_START;
+         slot1 := i_h >= P1_START and i_h < P1_START + 32;
 
          ---------------------------------------------------------------
          -- outputs for this pixel
@@ -263,12 +200,30 @@ begin
             o_guard <= '0';
          end if;
 
-         if k < 24 then
-            hbit := hdr(k);
+         if slot1 then
+            hbit := rom_q(8);
+            o_aux1 <= rom_q(3 downto 0);
+            o_aux2 <= rom_q(7 downto 4);
          else
-            hbit := ecc_hdr(k - 24);
+            if k < 24 then
+               hbit := hdr_sr(0);
+            else
+               hbit := ecc_hdr(k - 24);
+            end if;
+            for i in 0 to 3 loop
+               if k < 4 then
+                  o_aux1(i) <= '0';
+                  o_aux2(i) <= '0';
+               elsif k < 28 then
+                  o_aux1(i) <= sub_sr(i)(0);
+                  o_aux2(i) <= sub_sr(i)(1);
+               else
+                  o_aux1(i) <= ecc_sub(i)(2 * (k - 28));
+                  o_aux2(i) <= ecc_sub(i)(2 * (k - 28) + 1);
+               end if;
+            end loop;
          end if;
-         if in_pkt then
+         if slot0 or slot1 then
             o_data <= '1';
             if i_h = P0_START then
                o_aux0 <= '0' & hbit & i_vs & i_hs;   -- first pixel of the island
@@ -279,29 +234,43 @@ begin
             o_data <= '0';
             o_aux0 <= "11" & i_vs & i_hs;            -- guard band
          end if;
-         for i in 0 to 3 loop
-            bch := ecc_sub(i) & subs(i);
-            o_aux1(i) <= bch(2 * k);
-            o_aux2(i) <= bch(2 * k + 1);
-         end loop;
 
-         -- parity, sent after the data it covers
-         if in_pkt and k < 28 then
-            for i in 0 to 3 loop
-               ecc_sub(i) <= ecc_next(ecc_next(ecc_sub(i), subs(i)(2 * k)), subs(i)(2 * k + 1));
-            end loop;
+         ---------------------------------------------------------------
+         -- slot 0: load the samples, shift, parity
+         ---------------------------------------------------------------
+         if slot0 then
             if k < 24 then
-               ecc_hdr <= ecc_next(ecc_hdr, hdr(k));
+               hdr_sr  <= '0' & hdr_sr(23 downto 1);
+               ecc_hdr <= ecc_next(ecc_hdr, hdr_sr(0));
             end if;
-         elsif not in_pkt or k = 31 then
-            ecc_sub <= (others => (others => '0'));
-            ecc_hdr <= (others => '0');
+            if k < 4 then
+               word := ram_word;
+               cl := channel_status(a_frame, false);
+               cr := channel_status(a_frame, true);
+               a_frame <= (a_frame + 1) mod 192;
+               for i in 0 to 3 loop
+                  if i = k then
+                     if i < a_count then
+                        -- P C U V for right, then left; V and U are 0
+                        sub_sr(i) <= (parity(word(31 downto 16)) xor cr) & cr & "00" &
+                                     (parity(word(15 downto 0)) xor cl) & cl & "00" &
+                                     word(31 downto 16) & x"00" & word(15 downto 0);
+                     else
+                        sub_sr(i) <= (others => '0');
+                     end if;
+                  end if;
+               end loop;
+            elsif k < 28 then
+               for i in 0 to 3 loop
+                  sub_sr(i)  <= "00" & sub_sr(i)(47 downto 2);
+                  ecc_sub(i) <= ecc_next(ecc_next(ecc_sub(i), sub_sr(i)(0)), sub_sr(i)(1));
+               end loop;
+            end if;
          end if;
 
          ---------------------------------------------------------------
          -- packet choice, the pixel before each slot; the queue
          ---------------------------------------------------------------
-         q   := queue;
          cnt := q_count;
          if i_h = P0_START - 1 then
             if cnt > 4 then
@@ -309,33 +278,41 @@ begin
             else
                n := cnt;
             end if;
-            if n = 0 then
-               kind <= K_NULL;
-            else
-               kind      <= K_AUDIO;
-               a_samples <= q(0 to 3);
-               a_count   <= n;
-               a_frame   <= iec_frame;
-               iec_frame <= (iec_frame + n) mod 192;
-               for j in 0 to 7 loop
-                  if j + n <= 7 then
-                     q(j) := q(j + n);
+            present := (others => '0');
+            block_s := (others => '0');
+            for i in 0 to 3 loop
+               if i < n then
+                  present(i) := '1';
+                  if iec_frame + i = 0 or iec_frame + i = 192 then
+                     block_s(i) := '1';
                   end if;
-               end loop;
-               cnt := cnt - n;
+               end if;
+            end loop;
+            if n = 0 then
+               hdr_sr <= (others => '0');                     -- null packet
+            else
+               hdr_sr <= block_s & "0000" & "0000" & present & x"02";
             end if;
+            ecc_hdr   <= (others => '0');
+            ecc_sub   <= (others => (others => '0'));
+            a_count   <= n;
+            a_base    <= rd;
+            a_frame   <= iec_frame;
+            iec_frame <= (iec_frame + n) mod 192;
+            rd        <= rd + n;
+            cnt       := cnt - n;
          elsif i_h = P1_START - 1 then
             if acr_due = '1' then
-               kind    <= K_ACR;
+               packet  <= PACKET_ACR;
                acr_due <= '0';
             elsif avi_due = '1' then
-               kind    <= K_AVI;
+               packet  <= PACKET_AVI;
                avi_due <= '0';
             elsif aif_due = '1' then
-               kind    <= K_AIF;
+               packet  <= PACKET_AIF;
                aif_due <= '0';
             else
-               kind <= K_NULL;
+               packet <= PACKET_NULL;
             end if;
          end if;
 
@@ -344,10 +321,18 @@ begin
             aif_due <= '1';
          end if;
 
+         -- a sample lands after the a_count entries from a_base that slot 0
+         -- reads, and at most eight entries past a_base, so never on them
+         if pend = '1' and not ram_load then
+            pend <= '0';
+         end if;
          if i_sample_valid = '1' then
             if cnt < 8 then
-               q(cnt) := i_sample_r & i_sample_l;
-               cnt    := cnt + 1;
+               pend      <= '1';
+               pend_addr <= wr;
+               pend_data <= i_sample_r & i_sample_l;
+               wr        <= wr + 1;
+               cnt       := cnt + 1;
             end if;
             if acr_count = 47 then
                acr_count <= 0;
@@ -356,7 +341,6 @@ begin
                acr_count <= acr_count + 1;
             end if;
          end if;
-         queue   <= q;
          q_count <= cnt;
       end if;
    end process;

@@ -13,7 +13,8 @@ an overlay replaces the same key in core.ini), and writes into
     shell_video_pkg.vhd     HDMI timing and scaling for the core's video
     shell_audio_pkg.vhd     audio settings: HDMI audio, the sample rate converter
     shell_input_pkg.vhd     input settings: keyboard views, NMI
-    issueN/shell_clocks.vhd one clock module per board, from the 50 MHz input
+    issueN/shell_clocks.vhd one clock module per board, from the 50 MHz input,
+                            and the board's constant HDMI packets
     sources.txt             the core's HDL files, relative to <core-dir>
     clocks.txt              the clock and HDMI settings chosen for each board
 """
@@ -450,6 +451,81 @@ S6_COMPONENTS = """
 """
 
 
+def ecc_bits(bits):
+    """BCH parity of an HDMI packet header or subpacket, bits in send order."""
+    e = 0
+    for b in bits:
+        x = (e & 1) ^ b
+        e >>= 1
+        if x:
+            e ^= 0x83
+    return e
+
+
+def infoframe(t, ver, pb):
+    """Header and subpacket bytes of an InfoFrame: PB0 is the checksum that
+    makes the header and payload bytes sum to zero."""
+    hdr = [t, ver, len(pb)]
+    data = [(-(sum(hdr) + sum(pb))) % 256] + pb
+    data += [0] * (28 - len(data))
+    return hdr, [data[7 * i:7 * i + 7] for i in range(4)]
+
+
+def packet_pixels(hdr, subs):
+    """The 32 pixels of a packet, each (header bit, channel 1 bits, channel 2
+    bits): header bit k on channel 0 bit 2, subpacket i bits 2k and 2k + 1 on
+    bit i of channels 1 and 2, every part followed by its parity."""
+    hbits = [hdr[k // 8] >> (k % 8) & 1 for k in range(24)]
+    hbits += [ecc_bits(hbits) >> k & 1 for k in range(8)]
+    sbits = []
+    for sub in subs:
+        b = [sub[k // 8] >> (k % 8) & 1 for k in range(56)]
+        sbits.append(b + [ecc_bits(b) >> k & 1 for k in range(8)])
+    return [(hbits[k],
+             sum(sbits[i][2 * k] << i for i in range(4)),
+             sum(sbits[i][2 * k + 1] << i for i in range(4))) for k in range(32)]
+
+
+def vhdl_packets(vic, hdmi):
+    n, cts = hdmi["n"], hdmi["cts"]
+    acr_sub = [0, cts >> 16, cts >> 8 & 255, cts & 255, n >> 16, n >> 8 & 255, n & 255]
+    avi = infoframe(0x82, 2, [0x00, 0x18, 0x08, vic] + [0] * 9)
+    aif = infoframe(0x84, 1, [0x01] + [0] * 9)
+    packets = [("null packet", ([0, 0, 0], [[0] * 7] * 4)),
+               (f"audio clock regeneration: N {n}, CTS {cts}", ([1, 0, 0], [acr_sub] * 4)),
+               (f"AVI InfoFrame, version 2: RGB, 4:3 picture, full-range RGB, VIC {vic}", avi),
+               ("audio InfoFrame, version 1: two channels, the rest from the stream", aif)]
+    lines = ["""
+-- The constant HDMI packets for this board, ready to send: each is 32
+-- pixels of channel 0 bit 2 (the header bit) and channels 1 and 2 bits 3..0
+-- (subpacket bits), parity included. Entry 32 * p + k is pixel k of packet
+-- p: bit 8 the header bit, bits 7..4 channel 2, bits 3..0 channel 1.
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+package shell_packets_pkg is
+   constant PACKET_NULL : natural := 0;
+   constant PACKET_ACR  : natural := 1;
+   constant PACKET_AVI  : natural := 2;
+   constant PACKET_AIF  : natural := 3;
+   type packet_rom_t is array (0 to 127) of std_logic_vector(8 downto 0);
+   constant PACKET_ROM : packet_rom_t := ("""]
+    for p, (title, (hdr, subs)) in enumerate(packets):
+        lines.append(f"      -- {p}: {title}")
+        lines.append("      --    header " + " ".join(f"{b:02x}" for b in hdr) +
+                     ", subpackets " + " | ".join(" ".join(f"{b:02x}" for b in s) for s in subs))
+        pix = packet_pixels(hdr, subs)
+        for row in range(4):
+            words = [f'"{h}{c2:04b}{c1:04b}"' for h, c1, c2 in pix[8 * row:8 * row + 8]]
+            last = p == 3 and row == 3
+            lines.append("      " + ", ".join(words) + ("" if last else ","))
+    lines.append("""   );
+end package;
+""")
+    return "\n".join(lines)
+
+
 def vhdl_clocks(name, board, plan, ncore, src):
     prim = board["prim"]
     s6 = board["family"] == "spartan6"
@@ -831,7 +907,8 @@ def prepare(core_dir, overlays):
                       f"{hdmi['fs']:.4f} Hz")
         (gen / name).mkdir(exist_ok=True)
         (gen / name / "shell_clocks.vhd").write_text(
-            vhdl_clocks(name, board, plan, len(clocks), src))
+            vhdl_clocks(name, board, plan, len(clocks), src) +
+            vhdl_packets(vplan["vic"], hdmi))
     text = "\n".join(report) + "\n"
     (gen / "clocks.txt").write_text(text)
     sys.stdout.write(text)

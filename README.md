@@ -78,7 +78,7 @@ The bitstreams land in `cores/kitchensink/build/out/`. Each build script makes a
 - `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing.
 - `shell_audio_pkg.vhd`: whether HDMI audio and the sample rate converter are in, and the rate the shell takes the core's samples at.
 - `shell_input_pkg.vhd`: the keyboard views and the NMI setting.
-- `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below.
+- `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below, and the board's constant HDMI packets (`shell_packets_pkg`).
 - `sources.txt`: the core's HDL files, for the build scripts.
 - `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, and the HDMI audio N and CTS.
 
@@ -190,6 +190,8 @@ HDMI carries full 24-bit colour. With HDMI audio on it is in HDMI coding: each a
 - When no core frame comes within one HDMI line of waiting, the HDMI frame carries on, so the display keeps a signal while a core is held in reset.
 
 With HDMI audio on, each data island holds two packets. The first carries up to four audio samples, or is a null packet. The second carries audio clock regeneration (N and CTS) about once a millisecond, the AVI InfoFrame and the audio InfoFrame once a frame each, or a null packet. The AVI InfoFrame gives RGB, full range, 4:3 and the CEA video code (2 for 480p, 17 for 576p). The audio InfoFrame gives two channels.
+
+Every packet in the second slot is constant for a build. The tool encodes each one, BCH parity included, into a 128-entry table in `shell_packets_pkg`, and the shell reads it out pixel by pixel. The shell builds only the audio sample packet, whose header, samples, channel status and parity depend on the samples.
 
 ## Audio
 
