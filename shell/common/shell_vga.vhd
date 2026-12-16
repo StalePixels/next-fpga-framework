@@ -3,6 +3,9 @@
 --
 -- VGA scan doubler.
 --
+-- With i_double high, the output is the scan doubler's. With it low, the
+-- output is the core's video as it comes, at its own line rate.
+--
 -- Input is RGB333 from the core's arcade video (MiSTer signal set), on
 -- i_clk. Colour is black during HBlank or VBlank. HSync and VSync from the
 -- core are active high.
@@ -41,6 +44,7 @@ entity shell_vga is
       i_vsync    : in  std_logic;
       i_hblank   : in  std_logic;
       i_vblank   : in  std_logic;
+      i_double   : in  std_logic;
 
       o_r        : out std_logic_vector(2 downto 0) := (others => '0');
       o_g        : out std_logic_vector(2 downto 0) := (others => '0');
@@ -227,7 +231,15 @@ begin
    begin
       if rising_edge(i_clk) then
          ce_out_d <= ce_out;
-         if ce_out_d = '1' then
+         if i_double = '0' then
+            if i_ce_pix = '1' then
+               o_r       <= wdata(8 downto 6);
+               o_g       <= wdata(5 downto 3);
+               o_b       <= wdata(2 downto 0);
+               o_hsync_n <= not i_hsync;
+               o_vsync_n <= not i_vsync;
+            end if;
+         elsif ce_out_d = '1' then
             if rvalid = '1' then
                o_r <= rdata(8 downto 6);
                o_g <= rdata(5 downto 3);

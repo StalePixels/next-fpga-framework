@@ -66,10 +66,10 @@ package shell_keys_pkg is
       to_unsigned(16#0B#, 9), to_unsigned(16#83#, 9), to_unsigned(16#0A#, 9), to_unsigned(16#01#, 9), to_unsigned(16#09#, 9)
    );
 
-   -- pad view, the fixed default: cursor keys for the directions, Space and
-   -- left Ctrl for fire. Order: right, left, down, up, fire, fire.
-   constant PAD_KEYS : key_array_t(0 to 5) := (
-      to_unsigned(256 + 16#74#, 9), to_unsigned(256 + 16#6B#, 9), to_unsigned(256 + 16#72#, 9), to_unsigned(256 + 16#75#, 9), to_unsigned(16#29#, 9), to_unsigned(16#14#, 9)
+   -- pad view, the fixed default: the arrow keys (the Next's own and PS/2)
+   -- for the directions, Space for fire. Order: right, left, down, up, fire.
+   constant PAD_KEYS : key_array_t(0 to 4) := (
+      to_unsigned(256 + 16#74#, 9), to_unsigned(256 + 16#6B#, 9), to_unsigned(256 + 16#72#, 9), to_unsigned(256 + 16#75#, 9), to_unsigned(16#29#, 9)
    );
 
 end package;

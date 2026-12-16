@@ -10,6 +10,13 @@
 -- Each board top wraps this with its clock module, its ICAP reboot logic
 -- and its pins.
 --
+-- The microcontroller (shell_mcu, on i_clk_shell) reads the Next's machine
+-- settings from the SD card on chip select 0 at start. The core gets them on
+-- its settings port: bit 0 scandoubler, bit 1 50_60hz, bit 2 hdmisound,
+-- bit 3 SD card found, bit 4 FAT32 found. Until the microcontroller has
+-- read them, and when it cannot, the three settings are 1. The VGA scan
+-- doubler follows scandoubler, and hdmisound 0 mutes HDMI audio.
+--
 -- Input: both pad ports into joystick_0 and joystick_1 (the upstream
 -- md6_joystick_connector_x2), and the matrix and PS/2 keyboards into the
 -- key-state table and its views (shell_input_pkg), with NMI as the combo
@@ -115,6 +122,13 @@ architecture rtl of shell_main is
    signal hsync, vsync   : std_logic;
    signal hblank, vblank : std_logic;
 
+   constant SETTINGS_INIT : std_logic_vector(4 downto 0) := "00111";
+   signal mcu_settings   : std_logic_vector(4 downto 0);
+   signal settings       : std_logic_vector(4 downto 0);   -- on i_clk_core(0)
+   signal sd_cs_n        : std_logic;
+   signal sd_sclk        : std_logic;
+   signal sd_mosi        : std_logic;
+
 begin
 
    not_locked <= not i_locked;
@@ -176,8 +190,35 @@ begin
       ps2_key    => ps2_key,
       keyb_row   => keyb_row,
       keyb_col   => keyb_col,
-      nmi_press  => nmi_press
+      nmi_press  => nmi_press,
+      settings   => settings
    );
+
+   ------------------------------------------------------------------
+   -- microcontroller: the Next's machine settings from the SD card
+   ------------------------------------------------------------------
+
+   mcu : entity work.shell_mcu
+   port map (
+      i_clk      => i_clk_shell,
+      i_reset    => shell_reset,
+      o_sd_cs_n  => sd_cs_n,
+      o_sd_sclk  => sd_sclk,
+      o_sd_mosi  => sd_mosi,
+      i_sd_miso  => i_board.sd_miso,
+      o_settings => mcu_settings
+   );
+
+   -- each bit is a level that changes once, after the settings are read
+   gen_settings : for i in 0 to 4 generate
+      settings_sync : entity work.shell_sync
+      generic map (INIT => SETTINGS_INIT(i))
+      port map (
+         i_clk   => i_clk_core(0),
+         i_level => mcu_settings(i),
+         o_level => settings(i)
+      );
+   end generate;
 
    ------------------------------------------------------------------
    -- pads: both ports through the upstream reader, every 4.57 us
@@ -340,6 +381,7 @@ begin
       i_vsync   => vsync,
       i_hblank  => hblank,
       i_vblank  => vblank,
+      i_double  => settings(0),
       o_r       => o_vga_r,
       o_g       => o_vga_g,
       o_b       => o_vga_b,
@@ -368,6 +410,31 @@ begin
    );
 
    gen_hdmi_audio : if HDMI_AUDIO generate
+      signal sound_req  : std_logic := '1';
+      signal hdmi_sound : std_logic;
+      signal hdmi_l     : std_logic_vector(15 downto 0);
+      signal hdmi_r     : std_logic_vector(15 downto 0);
+   begin
+      -- a register of its own, so this synchroniser does not share its
+      -- input with the core's
+      process (i_clk_shell)
+      begin
+         if rising_edge(i_clk_shell) then
+            sound_req <= mcu_settings(2);
+         end if;
+      end process;
+
+      sound_sync : entity work.shell_sync
+      generic map (INIT => '1')
+      port map (
+         i_clk   => i_clk_hdmi,
+         i_level => sound_req,
+         o_level => hdmi_sound
+      );
+
+      hdmi_l <= sample_l when hdmi_sound = '1' else (others => '0');
+      hdmi_r <= sample_r when hdmi_sound = '1' else (others => '0');
+
       hdmi_out : entity work.shell_hdmi_out
       port map (
          i_clk          => i_clk_hdmi,
@@ -380,8 +447,8 @@ begin
          i_hs_1         => hdmi_hs_1,
          i_vs_1         => hdmi_vs_1,
          i_sample_valid => sample_valid,
-         i_sample_l     => sample_l,
-         i_sample_r     => sample_r,
+         i_sample_l     => hdmi_l,
+         i_sample_r     => hdmi_r,
          o_tmds_r       => o_tmds_r,
          o_tmds_g       => o_tmds_g,
          o_tmds_b       => o_tmds_b
@@ -430,9 +497,12 @@ begin
    dac_right : entity work.shell_audio_dac
    port map (i_clk => i_clk_hdmi, i_sample => dac_r, o_pin => pin_r);
 
-   process (pin_l, pin_r, joysel, joyp7, rows_oe)
+   process (pin_l, pin_r, joysel, joyp7, rows_oe, sd_cs_n, sd_sclk, sd_mosi)
    begin
       o_board             <= BOARD_OUT_IDLE;
+      o_board.sd_cs0_n    <= sd_cs_n;
+      o_board.sd_sclk     <= sd_sclk;
+      o_board.sd_mosi     <= sd_mosi;
       o_board.audioext_l  <= pin_l;
       o_board.audioext_r  <= pin_r;
       o_board.joysel      <= joysel;

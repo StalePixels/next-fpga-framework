@@ -204,7 +204,7 @@ begin
             end if;
          end if;
       end process;
-      o_pad <= (pk(4) or pk(5)) & pk(3) & pk(2) & pk(1) & pk(0);
+      o_pad <= pk(4) & pk(3) & pk(2) & pk(1) & pk(0);
    end generate;
 
    gen_no_pad : if not VIEW_PAD generate

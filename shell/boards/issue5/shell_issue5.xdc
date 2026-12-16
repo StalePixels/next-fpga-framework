@@ -745,6 +745,13 @@ create_waiver -type METHODOLOGY -user shell -id {SYNTH-5} \
    -objects [get_cells -hierarchical -filter {NAME =~ *gen_table.table/table_reg*}] \
    -description "shell_key_table: LUT RAM by ram_style"
 
+# The microcontroller's register file is LUT RAM on purpose (ram_style
+# "distributed" in shell_mcu.vhd); methodology check SYNTH-5 reports that
+# choice.
+create_waiver -type METHODOLOGY -user shell -id {SYNTH-5} \
+   -objects [get_cells -hierarchical -filter {NAME =~ *mcu/rf_reg*}] \
+   -description "shell_mcu: register file LUT RAM by ram_style"
+
 # bus_rd_n_io is bidirectional, as on the upstream top. The shell drives it
 # and does not read it yet, so it has an output buffer only: DRC RPBF-3 and
 # methodology check HPDR-1 report exactly that, for this port alone.

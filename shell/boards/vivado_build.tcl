@@ -26,7 +26,13 @@ set_msg_config -id {Synth 8-7080} -new_severity INFO
 # no feature reads is expected, so for i_board only it becomes a note.
 set_msg_config -id {Synth 8-7129} -string {{i_board[}} -new_severity INFO
 
-add_files [concat $shell_files $board_files \
+# Synth 8-7129 also reports each SERV input that the shell's SERV build (no
+# CSRs, no multiply and divide unit) leaves unread inside SERV's own
+# modules, which the shell does not change. For SERV's modules only it
+# becomes a note.
+set_msg_config -id {Synth 8-7129} -string {{in module serv_}} -new_severity INFO
+
+add_files [concat $shell_files $shell_dir/upstream/serv/serv_rf_ram_if.v $board_files \
    [list $gen_dir/$board/shell_clocks.vhd] $core_files]
 add_files -fileset constrs_1 [glob $shell_dir/boards/$board/*.xdc]
 set_property top shell_top_$board [current_fileset]

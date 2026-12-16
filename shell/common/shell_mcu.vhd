@@ -1,0 +1,381 @@
+-- StalePixels FPGA Framework
+-- SPDX-License-Identifier: GPL-3.0-or-later
+--
+-- The shell's microcontroller: SERV (RISC-V RV32I, bit-serial, no CSRs) with
+-- its register file in LUT RAM, an 8 KB RAM for program and data, an SPI
+-- port for the SD card on chip select 0, a counter and a settings register.
+--
+-- The RAM is four 2048 x 8 byte lanes, each a block RAM, loaded with the
+-- program (shell_mcu_program_pkg) by the bitstream. SERV fetches on one
+-- port and loads and stores on the other. On the Spartan-6 a smaller lane
+-- would go into a 9 Kbit block RAM, whose initial contents are not
+-- reliable.
+--
+-- Memory map (bytes):
+--   0x00000000  RAM
+--   0x80000000  SPI data: a write sends bits 7..0; a read gives the byte
+--               received in bits 7..0 and busy in bit 8
+--   0x80000004  SPI control: bit 0 chip select 0 active, bit 1 fast clock
+--               (i_clk / 2; otherwise i_clk / 32)
+--   0x80000008  counter: i_clk cycles, read only
+--   0x8000000C  settings: bits 4..0 to o_settings
+--
+-- Everything is on i_clk. i_reset holds SERV at its reset address.
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+use work.shell_mcu_program_pkg.all;
+
+entity shell_mcu is
+   port (
+      i_clk      : in  std_logic;
+      i_reset    : in  std_logic;
+
+      o_sd_cs_n  : out std_logic;
+      o_sd_sclk  : out std_logic;
+      o_sd_mosi  : out std_logic;
+      i_sd_miso  : in  std_logic;
+
+      o_settings : out std_logic_vector(4 downto 0)
+   );
+end entity;
+
+architecture rtl of shell_mcu is
+
+   component serv_top is
+      generic (
+         WITH_CSR : integer := 1
+      );
+      port (
+         clk          : in  std_logic;
+         i_rst        : in  std_logic;
+         i_timer_irq  : in  std_logic;
+         o_rf_rreq    : out std_logic;
+         o_rf_wreq    : out std_logic;
+         i_rf_ready   : in  std_logic;
+         o_wreg0      : out std_logic_vector(4 downto 0);
+         o_wreg1      : out std_logic_vector(4 downto 0);
+         o_wen0       : out std_logic;
+         o_wen1       : out std_logic;
+         o_wdata0     : out std_logic_vector(0 downto 0);
+         o_wdata1     : out std_logic_vector(0 downto 0);
+         o_rreg0      : out std_logic_vector(4 downto 0);
+         o_rreg1      : out std_logic_vector(4 downto 0);
+         i_rdata0     : in  std_logic_vector(0 downto 0);
+         i_rdata1     : in  std_logic_vector(0 downto 0);
+         o_ibus_adr   : out std_logic_vector(31 downto 0);
+         o_ibus_cyc   : out std_logic;
+         i_ibus_rdt   : in  std_logic_vector(31 downto 0);
+         i_ibus_ack   : in  std_logic;
+         o_dbus_adr   : out std_logic_vector(31 downto 0);
+         o_dbus_dat   : out std_logic_vector(31 downto 0);
+         o_dbus_sel   : out std_logic_vector(3 downto 0);
+         o_dbus_we    : out std_logic;
+         o_dbus_cyc   : out std_logic;
+         i_dbus_rdt   : in  std_logic_vector(31 downto 0);
+         i_dbus_ack   : in  std_logic;
+         o_ext_funct3 : out std_logic_vector(2 downto 0);
+         i_ext_ready  : in  std_logic;
+         i_ext_rd     : in  std_logic_vector(31 downto 0);
+         o_ext_rs1    : out std_logic_vector(31 downto 0);
+         o_ext_rs2    : out std_logic_vector(31 downto 0);
+         o_mdu_valid  : out std_logic
+      );
+   end component;
+
+   component serv_rf_ram_if is
+      generic (
+         width    : integer := 8;
+         csr_regs : integer := 4
+      );
+      port (
+         i_clk    : in  std_logic;
+         i_rst    : in  std_logic;
+         i_wreq   : in  std_logic;
+         i_rreq   : in  std_logic;
+         o_ready  : out std_logic;
+         i_wreg0  : in  std_logic_vector(4 downto 0);
+         i_wreg1  : in  std_logic_vector(4 downto 0);
+         i_wen0   : in  std_logic;
+         i_wen1   : in  std_logic;
+         i_wdata0 : in  std_logic_vector(0 downto 0);
+         i_wdata1 : in  std_logic_vector(0 downto 0);
+         i_rreg0  : in  std_logic_vector(4 downto 0);
+         i_rreg1  : in  std_logic_vector(4 downto 0);
+         o_rdata0 : out std_logic_vector(0 downto 0);
+         o_rdata1 : out std_logic_vector(0 downto 0);
+         o_waddr  : out std_logic_vector(8 downto 0);
+         o_wdata  : out std_logic_vector(1 downto 0);
+         o_wen    : out std_logic;
+         o_raddr  : out std_logic_vector(8 downto 0);
+         o_ren    : out std_logic;
+         i_rdata  : in  std_logic_vector(1 downto 0)
+      );
+   end component;
+
+   function lane_init(lane : natural) return mcu_lane_t is
+   begin
+      case lane is
+         when 0      => return MCU_LANE0;
+         when 1      => return MCU_LANE1;
+         when 2      => return MCU_LANE2;
+         when others => return MCU_LANE3;
+      end case;
+   end function;
+
+   -- register file
+   signal rf_rreq, rf_wreq, rf_ready : std_logic;
+   signal wreg0, wreg1, rreg0, rreg1 : std_logic_vector(4 downto 0);
+   signal wen0, wen1                 : std_logic;
+   signal wdata0, wdata1             : std_logic_vector(0 downto 0);
+   signal rdata0, rdata1             : std_logic_vector(0 downto 0);
+   signal rf_waddr, rf_raddr         : std_logic_vector(8 downto 0);
+   signal rf_wdata                   : std_logic_vector(1 downto 0);
+   signal rf_wen, rf_ren             : std_logic;
+   signal rf_rdata                   : std_logic_vector(1 downto 0) := (others => '0');
+   signal rf_rdata_mem               : std_logic_vector(1 downto 0) := (others => '0');
+   signal rf_regzero                 : std_logic := '0';
+
+   type rf_t is array (0 to 511) of std_logic_vector(1 downto 0);
+   signal rf : rf_t := (others => (others => '0'));
+   attribute ram_style : string;
+   attribute ram_style of rf : signal is "distributed";
+
+   -- buses
+   signal ibus_adr  : std_logic_vector(31 downto 0);
+   signal ibus_cyc  : std_logic;
+   signal ibus_rdt  : std_logic_vector(31 downto 0);
+   signal ibus_ack  : std_logic := '0';
+   signal dbus_adr  : std_logic_vector(31 downto 0);
+   signal dbus_dat  : std_logic_vector(31 downto 0);
+   signal dbus_sel  : std_logic_vector(3 downto 0);
+   signal dbus_we   : std_logic;
+   signal dbus_cyc  : std_logic;
+   signal dbus_rdt  : std_logic_vector(31 downto 0);
+   signal dbus_ack  : std_logic := '0';
+   signal ram_rdt   : std_logic_vector(31 downto 0);
+   signal io_rdt    : std_logic_vector(31 downto 0) := (others => '0');
+   signal io_sel    : std_logic := '0';
+
+   -- peripherals
+   signal spi_shift : std_logic_vector(7 downto 0) := (others => '1');
+   signal spi_bits  : natural range 0 to 8 := 0;
+   signal spi_div   : unsigned(3 downto 0) := (others => '0');
+   signal spi_sclk  : std_logic := '0';
+   signal spi_in    : std_logic := '0';
+   signal spi_cs    : std_logic := '0';
+   signal spi_fast  : std_logic := '0';
+   signal counter   : unsigned(31 downto 0) := (others => '0');
+   signal settings  : std_logic_vector(4 downto 0) := "00111";
+
+begin
+
+   cpu : serv_top
+   generic map (
+      WITH_CSR => 0
+   )
+   port map (
+      clk          => i_clk,
+      i_rst        => i_reset,
+      i_timer_irq  => '0',
+      o_rf_rreq    => rf_rreq,
+      o_rf_wreq    => rf_wreq,
+      i_rf_ready   => rf_ready,
+      o_wreg0      => wreg0,
+      o_wreg1      => wreg1,
+      o_wen0       => wen0,
+      o_wen1       => wen1,
+      o_wdata0     => wdata0,
+      o_wdata1     => wdata1,
+      o_rreg0      => rreg0,
+      o_rreg1      => rreg1,
+      i_rdata0     => rdata0,
+      i_rdata1     => rdata1,
+      o_ibus_adr   => ibus_adr,
+      o_ibus_cyc   => ibus_cyc,
+      i_ibus_rdt   => ibus_rdt,
+      i_ibus_ack   => ibus_ack,
+      o_dbus_adr   => dbus_adr,
+      o_dbus_dat   => dbus_dat,
+      o_dbus_sel   => dbus_sel,
+      o_dbus_we    => dbus_we,
+      o_dbus_cyc   => dbus_cyc,
+      i_dbus_rdt   => dbus_rdt,
+      i_dbus_ack   => dbus_ack,
+      o_ext_funct3 => open,
+      i_ext_ready  => '0',
+      i_ext_rd     => (others => '0'),
+      o_ext_rs1    => open,
+      o_ext_rs2    => open,
+      o_mdu_valid  => open
+   );
+
+   rf_if : serv_rf_ram_if
+   generic map (
+      width    => 2,
+      csr_regs => 0
+   )
+   port map (
+      i_clk    => i_clk,
+      i_rst    => i_reset,
+      i_wreq   => rf_wreq,
+      i_rreq   => rf_rreq,
+      o_ready  => rf_ready,
+      i_wreg0  => wreg0,
+      i_wreg1  => wreg1,
+      i_wen0   => wen0,
+      i_wen1   => wen1,
+      i_wdata0 => wdata0,
+      i_wdata1 => wdata1,
+      i_rreg0  => rreg0,
+      i_rreg1  => rreg1,
+      o_rdata0 => rdata0,
+      o_rdata1 => rdata1,
+      o_waddr  => rf_waddr,
+      o_wdata  => rf_wdata,
+      o_wen    => rf_wen,
+      o_raddr  => rf_raddr,
+      o_ren    => rf_ren,
+      i_rdata  => rf_rdata
+   );
+
+   -- register file: 32 registers of 32 bits, two bits per entry. Register
+   -- x0 reads as zero.
+   process (i_clk)
+   begin
+      if rising_edge(i_clk) then
+         if rf_wen = '1' then
+            rf(to_integer(unsigned(rf_waddr))) <= rf_wdata;
+         end if;
+         if rf_ren = '1' then
+            rf_rdata_mem <= rf(to_integer(unsigned(rf_raddr)));
+         end if;
+         if rf_raddr(8 downto 4) = "00000" then
+            rf_regzero <= '1';
+         else
+            rf_regzero <= '0';
+         end if;
+      end if;
+   end process;
+
+   rf_rdata <= "00" when rf_regzero = '1' else rf_rdata_mem;
+
+   -- RAM: fetches on port A, loads and stores on port B, one cycle each
+   gen_lane : for lane in 0 to 3 generate
+      signal mem  : mcu_lane_t := lane_init(lane);
+      signal we   : std_logic;
+      signal a_ad : natural range 0 to MCU_RAM_WORDS - 1;
+      signal b_ad : natural range 0 to MCU_RAM_WORDS - 1;
+   begin
+      we   <= dbus_cyc and dbus_we and dbus_sel(lane) and not dbus_adr(31) and not dbus_ack;
+      a_ad <= to_integer(unsigned(ibus_adr(12 downto 2)));
+      b_ad <= to_integer(unsigned(dbus_adr(12 downto 2)));
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            if we = '1' then
+               mem(b_ad) <= dbus_dat(8 * lane + 7 downto 8 * lane);
+            end if;
+            ram_rdt(8 * lane + 7 downto 8 * lane) <= mem(b_ad);
+            -- all eight bits, though SERV does not read instruction bits
+            -- 1..0: ISE puts a lane with fewer output bits in LUT RAM
+            ibus_rdt(8 * lane + 7 downto 8 * lane) <= mem(a_ad);
+         end if;
+      end process;
+   end generate;
+
+   dbus_rdt <= io_rdt when io_sel = '1' else ram_rdt;
+
+   process (i_clk)
+   begin
+      if rising_edge(i_clk) then
+         ibus_ack <= ibus_cyc and not ibus_ack;
+         dbus_ack <= dbus_cyc and not dbus_ack;
+         io_sel   <= dbus_adr(31);
+         if i_reset = '1' then
+            ibus_ack <= '0';
+            dbus_ack <= '0';
+         end if;
+      end if;
+   end process;
+
+   ------------------------------------------------------------------
+   -- peripherals
+   ------------------------------------------------------------------
+
+   process (i_clk)
+      variable io_we : boolean;
+   begin
+      if rising_edge(i_clk) then
+         io_we := dbus_cyc = '1' and dbus_we = '1' and dbus_adr(31) = '1' and dbus_ack = '0';
+
+         counter <= counter + 1;
+
+         case dbus_adr(3 downto 2) is
+            when "00" =>
+               io_rdt <= (others => '0');
+               io_rdt(7 downto 0) <= spi_shift;
+               if spi_bits /= 0 then
+                  io_rdt(8) <= '1';
+               end if;
+            when "01" =>
+               io_rdt <= (1 => spi_fast, 0 => spi_cs, others => '0');
+            when "10" =>
+               io_rdt <= std_logic_vector(counter);
+            when others =>
+               io_rdt <= (others => '0');
+               io_rdt(4 downto 0) <= settings;
+         end case;
+
+         -- SPI mode 0, MSB first: MISO is taken on the rising edge of
+         -- SCLK, and the shift register moves on the falling edge, which
+         -- puts out the next MOSI bit
+         if spi_bits /= 0 then
+            if spi_fast = '1' or spi_div = 15 then
+               spi_div  <= (others => '0');
+               spi_sclk <= not spi_sclk;
+               if spi_sclk = '0' then
+                  spi_in <= i_sd_miso;
+               else
+                  spi_shift <= spi_shift(6 downto 0) & spi_in;
+                  spi_bits  <= spi_bits - 1;
+               end if;
+            else
+               spi_div <= spi_div + 1;
+            end if;
+         end if;
+
+         if io_we then
+            case dbus_adr(3 downto 2) is
+               when "00" =>
+                  spi_shift <= dbus_dat(7 downto 0);
+                  spi_bits  <= 8;
+                  spi_div   <= (others => '0');
+               when "01" =>
+                  spi_cs   <= dbus_dat(0);
+                  spi_fast <= dbus_dat(1);
+               when "11" =>
+                  settings <= dbus_dat(4 downto 0);
+               when others =>
+                  null;
+            end case;
+         end if;
+
+         if i_reset = '1' then
+            spi_bits <= 0;
+            spi_sclk <= '0';
+            spi_cs   <= '0';
+            spi_fast <= '0';
+            settings <= "00111";
+         end if;
+      end if;
+   end process;
+
+   o_sd_cs_n  <= not spi_cs;
+   o_sd_sclk  <= spi_sclk;
+   o_sd_mosi  <= spi_shift(7);
+   o_settings <= settings;
+
+end architecture;

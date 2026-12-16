@@ -32,7 +32,10 @@
 --               right: the last eight ps2_key events, newest at the top:
 --               E0 when extended, the code in hex, DN or UP
 --   line 10     how many NMI presses have arrived (nmi_press), in hex;
---               green while nmi_press is high
+--               green while nmi_press is high. Then the shell's settings:
+--               SD card found (SD), FAT32 found (FAT), and the Next's
+--               scandoubler (DBL), 50_60hz (60HZ) and hdmisound (SND),
+--               each 0 or 1
 --
 -- Every colour in the picture is RGB333. Each 8-bit channel is its three
 -- bits repeated: c2 c1 c0 c2 c1 c0 c2 c1.
@@ -72,7 +75,8 @@ entity core_top is
       ps2_key    : in  std_logic_vector(10 downto 0);
       keyb_row   : out std_logic_vector(7 downto 0);   -- matrix view: low = row selected
       keyb_col   : in  std_logic_vector(6 downto 0);   -- low = key down in a selected row
-      nmi_press  : in  std_logic
+      nmi_press  : in  std_logic;
+      settings   : in  std_logic_vector(4 downto 0)    -- scandoubler, 50_60hz, hdmisound, SD, FAT32
    );
 end entity;
 
@@ -147,6 +151,7 @@ architecture rtl of core_top is
    constant JOY_NAME   : string(1 to 4) := "JOY0";
    constant JOY_LABEL  : string(1 to 12) := "RLDUBCASYZXM";
    constant NMI_TEXT   : string(1 to 12) := "NMI PRESSES ";
+   constant SET_TEXT   : string(1 to 24) := "SD0 FAT0 DBL0 60HZ0 SND0";
    constant HELP_TEXT  : string(1 to 34) := "LEFT MATRIX VIEW, RIGHT KEY EVENTS";
 
    type events_t is array (0 to 7) of std_logic_vector(9 downto 0);   -- down, key
@@ -326,6 +331,17 @@ begin
                end if;
                if tc < 14 then
                   hl := nmi_press;
+               end if;
+               if tc >= 15 and tc < 39 then
+                  code := character'pos(SET_TEXT(tc - 14));
+                  case tc - 15 is
+                     when 2  => code := 48 + to_integer(unsigned'("" & settings(3)));
+                     when 7  => code := 48 + to_integer(unsigned'("" & settings(4)));
+                     when 12 => code := 48 + to_integer(unsigned'("" & settings(0)));
+                     when 18 => code := 48 + to_integer(unsigned'("" & settings(1)));
+                     when 23 => code := 48 + to_integer(unsigned'("" & settings(2)));
+                     when others => null;
+                  end case;
                end if;
             elsif tr - PANEL_TOP / 8 = 11 then
                if tc < 34 then

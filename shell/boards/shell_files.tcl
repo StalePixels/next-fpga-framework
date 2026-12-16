@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Sourced by the board build scripts. Sets:
-#   shell_files  the shell's HDL files that every board uses
+#   shell_files  the shell's HDL files that every board uses. SERV's
+#                serv_rf_ram_if.v is not in it: Vivado takes the upstream
+#                file, ISE the copy in shell/serv_ise (tools/serv_ise.py).
 #   core_files   the generated packages in build/gen (core_build_pkg,
 #                shell_video_pkg, shell_audio_pkg, shell_input_pkg) and the
 #                core's HDL files
@@ -26,6 +28,18 @@ set shell_files [list \
    $shell_dir/common/shell_ps2_keys.vhd \
    $shell_dir/common/shell_matrix_keys.vhd \
    $shell_dir/common/shell_key_table.vhd \
+   $shell_dir/upstream/serv/serv_top.v \
+   $shell_dir/upstream/serv/serv_state.v \
+   $shell_dir/upstream/serv/serv_decode.v \
+   $shell_dir/upstream/serv/serv_immdec.v \
+   $shell_dir/upstream/serv/serv_bufreg.v \
+   $shell_dir/upstream/serv/serv_bufreg2.v \
+   $shell_dir/upstream/serv/serv_ctrl.v \
+   $shell_dir/upstream/serv/serv_alu.v \
+   $shell_dir/upstream/serv/serv_rf_if.v \
+   $shell_dir/upstream/serv/serv_mem_if.v \
+   $shell_dir/common/shell_mcu_program_pkg.vhd \
+   $shell_dir/common/shell_mcu.vhd \
    $shell_dir/common/shell_main.vhd \
 ]
 

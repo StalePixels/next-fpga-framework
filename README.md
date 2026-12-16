@@ -31,7 +31,11 @@ shell/
     shell_matrix_keys.vhd matrix scan and NMI combos
     shell_key_table.vhd   key-state table and the views
     shell_sync.vhd        clock domain synchroniser
+    shell_mcu.vhd         the microcontroller: SERV, RAM, SPI, counter, settings
+    shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
   upstream/             files copied unchanged from the ZX Spectrum Next core
+    serv/                 SERV, copied unchanged
+  serv_ise/             ISE copy of the SERV file that uses $clog2 (tools/serv_ise.py)
   boards/
     issue2/             board top, pin file (.ucf) and ISE build script
     issue4/             board top, pin file (.xdc) and Vivado build script
@@ -40,6 +44,8 @@ shell/
     vivado_build.tcl    the Vivado build, used by issue4 and issue5
 tools/
   shelltool.py          the preprocessing tool
+  serv_ise.py           writes shell/serv_ise/
+firmware/               the microcontroller program in C, and its build script
 cores/
   kitchensink/
     core.ini            build description
@@ -160,7 +166,8 @@ entity core_top is
       ps2_key    : in  std_logic_vector(10 downto 0);
       keyb_row   : out std_logic_vector(7 downto 0);
       keyb_col   : in  std_logic_vector(6 downto 0);
-      nmi_press  : in  std_logic
+      nmi_press  : in  std_logic;
+      settings   : in  std_logic_vector(4 downto 0)
    );
 end entity;
 ```
@@ -171,10 +178,11 @@ end entity;
 - HBlank and VBlank mark the visible area that `core.ini` gives. The first visible line after VBlank is the start of the core's frame for the HDMI frame lock.
 - `AUDIO_L` and `AUDIO_R` follow MiSTer: 16 bits each, signed when `AUDIO_S` is 1 and unsigned when it is 0. They are synchronous to `clk(0)`.
 - The input signals are synchronous to `clk(0)`; see Input.
+- `settings` is synchronous to `clk(0)`; see Machine settings.
 
 ## Video
 
-The VGA port is RGB333: the shell takes the top three bits of each channel and sends black during HBlank and VBlank. The scan doubler is always on. It stores each line and sends it twice at twice the pixel rate, so 15 kHz video leaves the VGA port at 31 kHz with the same frame rate. A line holds up to 1024 pixels, blanking included. VGA syncs are active low.
+The VGA port is RGB333: the shell takes the top three bits of each channel and sends black during HBlank and VBlank. The scan doubler follows the Next's `scandoubler` setting (see Machine settings). When on, it stores each line and sends it twice at twice the pixel rate, so 15 kHz video leaves the VGA port at 31 kHz with the same frame rate. A line holds up to 1024 pixels, blanking included. When off, the VGA port carries the core's video at its own line rate. VGA syncs are active low.
 
 Issue 2 and Issue 4 drive three resistor-ladder bits per channel. Issue 5 drives an ADV7125 DAC: the shell widens each channel to 8 bits by repeating its three bits.
 
@@ -201,6 +209,7 @@ The shell sends the core's audio at 48 kHz to the left and right analogue output
 - Without the converter, the shell takes `AUDIO_L` and `AUDIO_R` once per core sample, at a fixed point in the core's own timing, into a four-sample queue kept two deep, and each request takes the next. This rate and a core's own 48 kHz differ by a few parts per million. When that difference adds up to a whole sample, one sample repeats (queue empty) or drops (queue full): for Kitchen Sink, about every 2 to 5 seconds.
 - With the converter, the shell takes `AUDIO_L` and `AUDIO_R` at the core's sample rate and gives each request the straight line between the last two of those samples. The output runs one core sample behind.
 - HDMI audio is 2-channel 16-bit PCM in IEC 60958 frames, with consumer channel status for 48 kHz.
+- The Next's `hdmisound` setting 0 mutes HDMI audio: the samples sent are zero. The analogue outputs keep the audio.
 - The analogue outputs come from a first-order delta-sigma DAC per channel, clocked at the HDMI pixel clock, through the board's RC filter. The internal speaker pin stays at its idle level.
 
 ## Input
@@ -232,7 +241,27 @@ The matrix is scanned every 5 ms, and a key changes when two scans agree. PS/2 i
 
 - `matrix`: the Next's 8 × 7 matrix, as the core reads a keyboard. The core drives `keyb_row` low for the rows it reads; `keyb_col` reads low for each column with a key down in a selected row. Columns 0 to 4 are the Spectrum keys, 5 and 6 the Next's extra keys. Without the view, `keyb_col` reads all 1.
 - `event`: `ps2_key` in MiSTer's format: bit 10 changes at each event, bit 9 is 1 for down, bits 8 to 0 are the key number. Without the view, `ps2_key` is 0.
-- `pad`: keyboard keys merged into `joystick_0`: the cursor keys on bits 0 to 3, Space or left Ctrl (SYMBOL SHIFT on the matrix) on bit 4.
+- `pad`: keyboard keys merged into `joystick_0`: the arrow keys (the Next's own and PS/2) on bits 0 to 3, Space on bit 4.
+
+## Machine settings
+
+The shell's microcontroller reads the Next's machine settings from `/machines/next/config.ini` on the SD card at start, and the shell uses them from then on. The core gets them on `settings`:
+
+| Bit | Meaning |
+|---|---|
+| 0 | `scandoubler`: 1 turns the VGA scan doubler on |
+| 1 | `50_60hz`: 0 for 50 Hz, 1 for 60 Hz. The shell only passes it on. |
+| 2 | `hdmisound`: 0 mutes HDMI audio |
+| 3 | 1 when an SD card answered |
+| 4 | 1 when the card has a FAT32 file system |
+
+Bits 0 to 2 are 1 until the settings are read, and stay 1 when there is no card, no file system, no file, or no line for the key. A line in the file that starts with the key, then `=`, then `0` or `1`, sets the key. The rest of the file is ignored.
+
+The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and an 8 KB RAM in four block RAMs for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), a counter of its clock cycles for timeouts, and the register that drives `settings`.
+
+The program (`firmware/main.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
+
+`firmware/build.py` builds the program and writes `shell/common/shell_mcu_program_pkg.vhd`. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated file is in the repository, so building a core needs none of them.
 
 ## Board pins
 
@@ -259,6 +288,7 @@ Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 
   - `JOY0` and `JOY1`: one letter per bit of `joystick_0` and `joystick_1` (R L D U B C A S Y Z X M, S for Start and M for Mode), then the whole value in hex.
   - The matrix view, the Next's rows and columns as the keys' names, and beside it the last eight `ps2_key` events, newest at the top: E0 for an extended key, the code in hex, DN or UP.
   - `NMI PRESSES`: how many `nmi_press` pulses have arrived, green while one is high.
+  - Beside it, `settings`: `SD` and `FAT` show whether the SD card and its FAT32 file system were found, and `DBL`, `60HZ` and `SND` the `scandoubler`, `50_60hz` and `hdmisound` values.
 - Four ramps along the bottom: red, green, blue and grey, each in eight steps, one for each RGB333 level.
 - A white line on the outermost pixels, with a black line just inside it.
 
@@ -279,6 +309,8 @@ The board logic comes from the ZX Spectrum Next core, <https://gitlab.com/Spectr
 
 The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table, which is LUT RAM on purpose. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
 
+SERV comes from <https://github.com/olofk/serv> at commit `f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8`. The files in `shell/upstream/serv/` are unchanged copies from its `rtl/` directory, with its ISC licence in `shell/upstream/serv/LICENSE`. The shell uses `serv_top` and `serv_rf_ram_if` with its own register file RAM, in place of SERV's `serv_rf_top`. ISE does not accept `$clog2`, so `tools/serv_ise.py` writes `shell/serv_ise/serv_rf_ram_if.v`, the one file that uses it, with each `$clog2` replaced by its value for the shell's SERV build. Nothing else in that copy changes.
+
 ## Build warnings
 
 These warnings come from the upstream files and stay as they are:
@@ -288,10 +320,18 @@ These warnings come from the upstream files and stay as they are:
 - ISE `Xst:1710` and `Xst:1895`: `hdmi_out_xilinx_s6.vhd` holds the constant HDMI clock pattern in registers, which ISE trims.
 - Vivado `Synth 8-7129`: `hdmi_out_xilinx_a7.vhd` does not use `clock_pixel_i` or `clock_tdms_n_i`.
 
+These come from SERV's files and stay as they are:
+
+- ISE `HDLCompiler:413`: `serv_rf_ram_if.v` line 100 puts a 32-bit expression into a 5-bit signal.
+- ISE `Xst:647`: inputs of SERV's modules that the shell's SERV build (no CSRs, no multiply and divide unit) does not read. Vivado's report of the same (`Synth 8-7129`, for SERV's modules only) becomes a note in `vivado_build.tcl`.
+- ISE `Xst:1710` and `Xst:1895`: registers in `serv_rf_ram_if.v` that are constant with a 2-bit register file RAM, which ISE trims.
+- ISE `Xst:2677`: registers `op21`, `op22` and `op26` in `serv_decode.v`, which nothing reads in this build, and bits 1 and 0 of the instruction that `shell_mcu` fetches, which SERV does not read. The fetch keeps all eight bits of each RAM lane: with fewer, ISE builds the lane from LUT RAM.
+- Vivado `Synth 8-6014`: register `imm25` in `serv_decode.v`, removed as unused.
+
 ISE also gives `Timing:3159` three times for the Issue 2 `DCM_CLKGEN`: the primitive has no phase relationship between its input and output clocks. No data path crosses between those two clocks.
 
-Every input pin reaches the inner shell, which reads the buttons, pads, matrix keyboard and PS/2 keyboard pins so far. ISE reports each input nothing reads, in `shell_main` (`Xst:647`) and as an input buffer with no load (`Par:288`, with the `Par:283` total). ISE cannot silence single messages. Vivado's report of the same inputs (`Synth 8-7129`, for `i_board` only) becomes a note in `vivado_build.tcl`.
+Every input pin reaches the inner shell, which reads the buttons, pads, matrix keyboard, PS/2 keyboard and SD card pins so far. ISE reports each input nothing reads, in `shell_main` (`Xst:647`) and as an input buffer with no load (`Par:288`, with the `Par:283` total). ISE cannot silence single messages. Vivado's report of the same inputs (`Synth 8-7129`, for `i_board` only) becomes a note in `vivado_build.tcl`.
 
 ## Licence
 
-GPL-3. The upstream board logic is GPL-3, so every core built into a bitstream with the shell must be GPL-3 compatible. The two HDMI serialiser files are under a BSD 2-clause licence, given in each file.
+GPL-3. The upstream board logic is GPL-3, so every core built into a bitstream with the shell must be GPL-3 compatible. The two HDMI serialiser files are under a BSD 2-clause licence, given in each file. SERV is under the ISC licence.
