@@ -26,6 +26,10 @@ shell/
     shell_tmds_channel.vhd
     shell_audio.vhd       core audio to 48 kHz samples, sample rate converter
     shell_audio_dac.vhd   delta-sigma DAC for the analogue outputs
+    shell_keys_pkg.vhd    key numbers, the matrix map, combos, the pad view map
+    shell_ps2_keys.vhd    PS/2 keyboard receiver
+    shell_matrix_keys.vhd matrix scan and NMI combos
+    shell_key_table.vhd   key-state table and the views
     shell_sync.vhd        clock domain synchroniser
   upstream/             files copied unchanged from the ZX Spectrum Next core
   boards/
@@ -41,7 +45,7 @@ cores/
     core.ini            build description
     converter.ini       overlay: the sample rate converter on
     no-hdmi-audio.ini   overlay: HDMI audio off (DVI)
-    rtl/                the core's HDL
+    rtl/                the core's HDL, with an 8 x 8 font (public domain)
 ```
 
 A build writes everything into the core's `build/` directory, which git ignores.
@@ -72,7 +76,8 @@ The bitstreams land in `cores/kitchensink/build/out/`. Each build script makes a
 
 - `core_build_pkg.vhd`: the `core_build_pkg` package, with `CORE_CLOCKS` (the number of core clocks), `CORE_CLOCK_HZ` (their rates) and `AUDIO_SAMPLE_RATE`.
 - `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing.
-- `shell_audio_pkg.vhd`: whether the sample rate converter is in, and its input rate.
+- `shell_audio_pkg.vhd`: whether HDMI audio and the sample rate converter are in, and the rate the shell takes the core's samples at.
+- `shell_input_pkg.vhd`: the keyboard views and the NMI setting.
 - `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below.
 - `sources.txt`: the core's HDL files, for the build scripts.
 - `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, and the HDMI audio N and CTS.
@@ -85,7 +90,7 @@ For HDMI audio the tool uses N = 6144, the HDMI recommendation for 48 kHz, and t
 
 ## The build description
 
-`core.ini` has five sections:
+`core.ini` has six sections:
 
 ```
 [core]
@@ -106,6 +111,10 @@ sample_rate = 48000
 converter = no
 hdmi = yes
 
+[input]
+views = matrix event pad
+nmi = core
+
 [sources]
 files =
     rtl/kitchensink.vhd
@@ -116,6 +125,8 @@ files =
 `[video]` is the core's video timing: the pixel rate in MHz (the rate of `ce_pix`), the total pixels per line and lines per frame, and the visible part of each. The first clock must be a whole multiple, 2 or more, of the pixel rate. The visible width can be up to 512 pixels.
 
 `[audio]` gives the rate in Hz at which the core gives audio samples, whether the shell's sample rate converter takes them (`converter`), and whether HDMI carries audio (`hdmi`), each `yes` or `no`. Without the converter the rate is 48000. Either way, the first clock must be a whole multiple of the rate. Without HDMI audio, HDMI is video only in DVI coding, with no data islands, and the analogue outputs still carry the audio.
+
+`[input]` lists the keyboard views the core uses (`views`, any of `matrix`, `event` and `pad`), and whether NMI pressed and released alone reaches the core (`nmi = core`) or stays with the shell (`nmi = shell`).
 
 `[sources]` lists the core's HDL files relative to the core's directory.
 
@@ -142,7 +153,14 @@ entity core_top is
 
       AUDIO_L : out std_logic_vector(15 downto 0);
       AUDIO_R : out std_logic_vector(15 downto 0);
-      AUDIO_S : out std_logic
+      AUDIO_S : out std_logic;
+
+      joystick_0 : in  std_logic_vector(31 downto 0);
+      joystick_1 : in  std_logic_vector(31 downto 0);
+      ps2_key    : in  std_logic_vector(10 downto 0);
+      keyb_row   : out std_logic_vector(7 downto 0);
+      keyb_col   : in  std_logic_vector(6 downto 0);
+      nmi_press  : in  std_logic
    );
 end entity;
 ```
@@ -152,6 +170,7 @@ end entity;
 - `ce_pix` pulses once every `clk(0)` rate / `pixel_rate` cycles, as `core.ini` gives.
 - HBlank and VBlank mark the visible area that `core.ini` gives. The first visible line after VBlank is the start of the core's frame for the HDMI frame lock.
 - `AUDIO_L` and `AUDIO_R` follow MiSTer: 16 bits each, signed when `AUDIO_S` is 1 and unsigned when it is 0. They are synchronous to `clk(0)`.
+- The input signals are synchronous to `clk(0)`; see Input.
 
 ## Video
 
@@ -182,11 +201,44 @@ The shell sends the core's audio at 48 kHz to the left and right analogue output
 - HDMI audio is 2-channel 16-bit PCM in IEC 60958 frames, with consumer channel status for 48 kHz.
 - The analogue outputs come from a first-order delta-sigma DAC per channel, clocked at the HDMI pixel clock, through the board's RC filter. The internal speaker pin stays at its idle level.
 
+## Input
+
+### Pads
+
+Both pad ports read through the upstream `md6_joystick_connector_x2`, into `joystick_0` (left port) and `joystick_1` (right port). It reads 3-button and 6-button Megadrive pads, and one-button Atari-style joysticks (Kempston and Sinclair type) as directions and fire. One bit per button, '1' = pressed:
+
+| Bit | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Megadrive | right | left | down | up | B | C | A | Start | Y | Z | X | Mode |
+| Atari | right | left | down | up | fire | second fire | | | | | | |
+
+Bits 31 to 12 are 0.
+
+### Keyboard
+
+The matrix keyboard and a PS/2 keyboard feed one key-state table. A key is numbered by its PS/2 scan code set 2 code, plus 256 for codes after E0: bits 8 to 0 of MiSTer's `ps2_key`. A key is down while it is down on either keyboard. Each matrix position has the number of the PS/2 key the ZX Spectrum Next core pairs it with: CAPS SHIFT is left Shift, SYMBOL SHIFT left Ctrl, EXTEND left Alt, GRAPH right Alt, TRUE VIDEO Tab, INV VIDEO `\`, BREAK Esc, EDIT `` ` ``, DELETE Backspace, and the cursor keys, CAPS LOCK and `;` `"` `,` `.` their PS/2 keys. `shell/common/shell_keys_pkg.vhd` has the full map.
+
+Combos: with NMI held, the digits 1 to 9 and 0 on the matrix give F1 to F10. While NMI is held as the modifier, neither NMI nor the digit reaches the table; the function key goes up when either key is released, whichever is first.
+
+`core.ini` `[input] nmi`: with `core`, NMI pressed and released alone gives `nmi_press`, high for 20 ms. With `shell`, the shell keeps it and `nmi_press` stays 0.
+
+The matrix is scanned every 5 ms, and a key changes when two scans agree. PS/2 is receive only.
+
+### Views
+
+`core.ini` `[input] views` lists the views the core uses. A view that is not listed is not in the bitstream.
+
+- `matrix`: the Next's 8 × 7 matrix, as the core reads a keyboard. The core drives `keyb_row` low for the rows it reads; `keyb_col` reads low for each column with a key down in a selected row. Columns 0 to 4 are the Spectrum keys, 5 and 6 the Next's extra keys. Without the view, `keyb_col` reads all 1.
+- `event`: `ps2_key` in MiSTer's format: bit 10 changes at each event, bit 9 is 1 for down, bits 8 to 0 are the key number. Without the view, `ps2_key` is 0.
+- `pad`: keyboard keys merged into `joystick_0`: the cursor keys on bits 0 to 3, Space or left Ctrl (SYMBOL SHIFT on the matrix) on bit 4.
+
 ## Board pins
 
 Every pin of each board is a port of its board top, with the upstream top level's name and direction, and reaches the inner shell. Inputs, and the input side of each bidirectional pin, go in through one record (`board_in_t`). Outputs come out through another (`board_out_t`), both in `shell_pins_pkg.vhd`. The board tops map the records onto each board's pins. An input a board does not have reads as 0. An output the shell does not use yet sits at the level the upstream top level gives it when its function is inactive: chip selects and strobes high, shared and open-drain lines released to high-Z.
 
 On Issue 4 and 5, `XADC_VP` and `XADC_VN` are not ports: they are dedicated analogue pins that only an XADC primitive can use.
+
+`ps2_clk_io` and `ps2_data_io`, the bidirectional pins whose input side the shell reads, have an explicit `IOBUF` each in the board tops: with the output held off, ISE cannot find the pad net of an inferred one by name. The other bidirectional pins are inferred, so an input side nothing reads is trimmed.
 
 ## RESET
 
@@ -199,10 +251,16 @@ The button passes the same debounce filter as on the ZX Spectrum Next core, so a
 
 Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 384 × 262 pixels per frame with 320 × 240 visible, for 15.625 kHz lines and 59.64 Hz frames. On VGA it shows at 31.25 kHz. On HDMI it shows as 720 × 480 at 59.64 Hz, each core line on two HDMI lines and each core pixel on two or three HDMI pixels.
 
-- Eight colour bars across the top half: white, yellow, cyan, green, magenta, red, blue, black.
+- Eight colour bars across the top: white, yellow, cyan, green, magenta, red, blue, black.
 - Under the bars, a white block that starts at the left edge after a reset and moves one pixel per frame. It stops at the right edge, about 5 seconds after a reset.
+- The input panel, with anything pressed in black on green:
+  - `JOY0` and `JOY1`: one letter per bit of `joystick_0` and `joystick_1` (R L D U B C A S Y Z X M, S for Start and M for Mode), then the whole value in hex.
+  - The matrix view, the Next's rows and columns as the keys' names, and beside it the last eight `ps2_key` events, newest at the top: E0 for an extended key, the code in hex, DN or UP.
+  - `NMI PRESSES`: how many `nmi_press` pulses have arrived, green while one is high.
 - Four ramps along the bottom: red, green, blue and grey, each in eight steps, one for each RGB333 level.
 - A white line on the outermost pixels, with a black line just inside it.
+
+Kitchen Sink builds with all three keyboard views and `nmi = core`.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
 
@@ -215,8 +273,9 @@ The board logic comes from the ZX Spectrum Next core, <https://gitlab.com/Spectr
 - `flashboot_256.vhd` (Issue 4 and 5 reboot, `ICAPE2`), from `cores/zxnext/src/misc/`
 - `hdmi_out_xilinx_s6.vhd` (Issue 2 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
 - `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
+- `md6_joystick_connector_x2.vhd` (both pad ports), from `cores/zxnext/src/input/`
 
-The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
+The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table, which is LUT RAM on purpose. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
 
 ## Build warnings
 
@@ -229,7 +288,7 @@ These warnings come from the upstream files and stay as they are:
 
 ISE also gives `Timing:3159` three times for the Issue 2 `DCM_CLKGEN`: the primitive has no phase relationship between its input and output clocks. No data path crosses between those two clocks.
 
-Every input pin reaches the inner shell, which reads only the RESET button so far. ISE reports each input nothing reads, in `shell_main` (`Xst:647`) and as an input buffer with no load (`Par:288`, with the `Par:283` total). ISE cannot silence single messages. Vivado's report of the same inputs (`Synth 8-7129`, for `i_board` only) becomes a note in `vivado_build.tcl`.
+Every input pin reaches the inner shell, which reads the buttons, pads, matrix keyboard and PS/2 keyboard pins so far. ISE reports each input nothing reads, in `shell_main` (`Xst:647`) and as an input buffer with no load (`Par:288`, with the `Par:283` total). ISE cannot silence single messages. Vivado's report of the same inputs (`Synth 8-7129`, for `i_board` only) becomes a note in `vivado_build.tcl`.
 
 ## Licence
 

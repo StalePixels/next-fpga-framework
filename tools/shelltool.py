@@ -11,7 +11,8 @@ an overlay replaces the same key in core.ini), and writes into
 
     core_build_pkg.vhd      the core_build_pkg package: clocks and audio rate
     shell_video_pkg.vhd     HDMI timing and scaling for the core's video
-    shell_audio_pkg.vhd     audio input settings: the sample rate converter
+    shell_audio_pkg.vhd     audio settings: HDMI audio, the sample rate converter
+    shell_input_pkg.vhd     input settings: keyboard views, NMI
     issueN/shell_clocks.vhd one clock module per board, from the 50 MHz input
     sources.txt             the core's HDL files, relative to <core-dir>
     clocks.txt              the clock and HDMI settings chosen for each board
@@ -45,6 +46,9 @@ MAX_HDMI_ERROR = 0.0001
 # On the Spartan-6 the HDMI pixel clock runs this far behind the serialiser
 # clock, so the encoder-to-serialiser path has hold margin.
 HDMI_PIXEL_DELAY_NS = 0.5
+
+# Keyboard views a core can ask for in core.ini [input] views.
+INPUT_VIEWS = ("matrix", "event", "pad")
 
 # HDMI audio sample rate, and the N that HDMI recommends for it
 # (128 * fs / 1000).
@@ -118,7 +122,7 @@ def read_core(core_dir, overlays):
     ini = configparser.ConfigParser()
     ini.optionxform = str
     ini.read(paths)
-    for section in ("core", "clocks", "video", "audio", "sources"):
+    for section in ("core", "clocks", "video", "audio", "input", "sources"):
         if section not in ini:
             raise ToolError(f"{path}: no [{section}] section")
     clocks = []
@@ -157,6 +161,16 @@ def read_core(core_dir, overlays):
     for f in files:
         if not (core_dir / f).is_file():
             raise ToolError(f"{path}: source file {f} not found")
+    views = ini["input"].get("views", "").split()
+    for v in views:
+        if v not in INPUT_VIEWS:
+            raise ToolError(f"{path}: [input] views: '{v}' is not one of "
+                            + ", ".join(INPUT_VIEWS))
+    nmi = ini["input"].get("nmi", "shell").strip().lower()
+    if nmi not in ("core", "shell"):
+        raise ToolError(f"{path}: [input] nmi must be core or shell")
+    audio["views"] = set(views)
+    audio["nmi"] = nmi
     return clocks, video, audio, files
 
 
@@ -700,6 +714,22 @@ end package;
 """
 
 
+def vhdl_input_pkg(settings, src):
+    flag = lambda b: "true" if b else "false"
+    v = settings["views"]
+    return f"""{HEADER.format(src=src)}
+package shell_input_pkg is
+   -- keyboard views the core uses; a view that is off is not built
+   constant VIEW_MATRIX : boolean := {flag("matrix" in v)};
+   constant VIEW_EVENT  : boolean := {flag("event" in v)};
+   constant VIEW_PAD    : boolean := {flag("pad" in v)};
+   -- NMI pressed and released alone: true, the core sees nmi_press; false,
+   -- the shell keeps it
+   constant NMI_TO_CORE : boolean := {flag(settings["nmi"] == "core")};
+end package;
+"""
+
+
 def vhdl_audio_pkg(audio, src):
     conv = "true" if audio["converter"] else "false"
     hdmi = "true" if audio["hdmi"] else "false"
@@ -762,6 +792,7 @@ def prepare(core_dir, overlays):
     (gen / "core_build_pkg.vhd").write_text(vhdl_pkg(clocks, audio, src))
     (gen / "shell_video_pkg.vhd").write_text(vhdl_video_pkg(vplan, src))
     (gen / "shell_audio_pkg.vhd").write_text(vhdl_audio_pkg(audio, src))
+    (gen / "shell_input_pkg.vhd").write_text(vhdl_input_pkg(audio, src))
     (gen / "sources.txt").write_text("".join(f + "\n" for f in files))
     frame_pixels = vplan["h_total"] * vplan["v_total"]
     report = [f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "

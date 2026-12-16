@@ -701,6 +701,12 @@ create_clock -period 20.000 -name clk50 [get_ports clock_50_i]
 # shell_audio, which loads only while its handshake holds the answer still.
 set_false_path -to [get_cells -hierarchical -filter {NAME =~ *cdc_meta*}]
 
+# The key-state table is LUT RAM on purpose (ram_style "distributed" in
+# shell_key_table.vhd); methodology check SYNTH-5 reports that choice.
+create_waiver -type METHODOLOGY -user shell -id {SYNTH-5} \
+   -objects [get_cells -hierarchical -filter {NAME =~ *gen_table.table/table_reg*}] \
+   -description "shell_key_table: LUT RAM by ram_style"
+
 # bus_rd_n_io is bidirectional, as on the upstream top. The shell drives it
 # and does not read it yet, so it has an output buffer only: DRC RPBF-3 and
 # methodology check HPDR-1 report exactly that, for this port alone.

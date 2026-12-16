@@ -10,10 +10,15 @@
 -- Each board top wraps this with its clock module, its ICAP reboot logic
 -- and its pins.
 --
--- i_board brings in every input pin. The shell reads only the RESET button
--- so far. ISE reports each field it does not read (Xst:647) and has no way
--- to silence one message; Vivado's report of the same (Synth 8-7129) is
--- lowered to a note in shell/boards/vivado_build.tcl for i_board only.
+-- Input: both pad ports into joystick_0 and joystick_1 (the upstream
+-- md6_joystick_connector_x2), and the matrix and PS/2 keyboards into the
+-- key-state table and its views (shell_input_pkg), with NMI as the combo
+-- modifier.
+--
+-- i_board brings in every input pin. ISE reports each field the shell does
+-- not read (Xst:647) and has no way to silence one message; Vivado's
+-- report of the same (Synth 8-7129) is lowered to a note in
+-- shell/boards/vivado_build.tcl for i_board only.
 --
 -- The core is held in reset until the clock module locks, and for
 -- RESET_PULSE_MS after a short press of RESET. o_reboot rises after a long
@@ -26,6 +31,8 @@ use work.core_build_pkg.all;
 use work.shell_pins_pkg.all;
 use work.shell_video_pkg.all;
 use work.shell_audio_pkg.all;
+use work.shell_input_pkg.all;
+use work.shell_keys_pkg.all;
 
 entity shell_main is
    generic (
@@ -62,6 +69,9 @@ end entity;
 
 architecture rtl of shell_main is
 
+   -- the pad reader steps once every 4.57 us (128 clocks at 28 MHz upstream)
+   constant PAD_TICKS : positive := (CORE_CLOCK_HZ(0) / 1000 * 128 + 14_000) / 28_000;
+
    signal not_locked     : std_logic;
    signal shell_reset    : std_logic;
    signal button_reset   : std_logic;
@@ -88,6 +98,20 @@ architecture rtl of shell_main is
    signal hdmi_de_1      : std_logic;
    signal hdmi_hs_1      : std_logic;
    signal hdmi_vs_1      : std_logic;
+
+   signal pad_tick       : std_logic := '0';
+   signal pad_count      : natural range 0 to PAD_TICKS - 1 := 0;
+   signal joy_left       : std_logic_vector(11 downto 0);
+   signal joy_right      : std_logic_vector(11 downto 0);
+   signal joysel         : std_logic;
+   signal joyp7          : std_logic;
+   signal joystick_0     : std_logic_vector(31 downto 0);
+   signal joystick_1     : std_logic_vector(31 downto 0);
+   signal rows_oe        : std_logic_vector(MATRIX_ROWS - 1 downto 0);
+   signal ps2_key        : std_logic_vector(10 downto 0);
+   signal keyb_row       : std_logic_vector(MATRIX_ROWS - 1 downto 0);
+   signal keyb_col       : std_logic_vector(MATRIX_COLS - 1 downto 0);
+   signal nmi_press      : std_logic;
    signal hsync, vsync   : std_logic;
    signal hblank, vblank : std_logic;
 
@@ -146,8 +170,164 @@ begin
       VBlank => vblank,
       AUDIO_L => audio_l,
       AUDIO_R => audio_r,
-      AUDIO_S => audio_s
+      AUDIO_S => audio_s,
+      joystick_0 => joystick_0,
+      joystick_1 => joystick_1,
+      ps2_key    => ps2_key,
+      keyb_row   => keyb_row,
+      keyb_col   => keyb_col,
+      nmi_press  => nmi_press
    );
+
+   ------------------------------------------------------------------
+   -- pads: both ports through the upstream reader, every 4.57 us
+   ------------------------------------------------------------------
+
+   process (i_clk_core(0))
+   begin
+      if rising_edge(i_clk_core(0)) then
+         pad_tick <= '0';
+         if pad_count = PAD_TICKS - 1 then
+            pad_count <= 0;
+            pad_tick  <= '1';
+         else
+            pad_count <= pad_count + 1;
+         end if;
+      end if;
+   end process;
+
+   pads : entity work.md6_joystick_connector_x2
+   port map (
+      i_reset         => core_reset,
+      i_CLK_28        => i_clk_core(0),
+      i_CLK_EN        => pad_tick,
+      i_joy_1_n       => i_board.joyp1,
+      i_joy_2_n       => i_board.joyp2,
+      i_joy_3_n       => i_board.joyp3,
+      i_joy_4_n       => i_board.joyp4,
+      i_joy_6_n       => i_board.joyp6,
+      i_joy_9_n       => i_board.joyp9,
+      i_io_mode_en    => '0',
+      i_io_mode_pin_7 => '0',
+      o_joy_7         => joyp7,
+      o_joy_select    => joysel,
+      o_joy_left      => joy_left,
+      o_joy_right     => joy_right
+   );
+
+   ------------------------------------------------------------------
+   -- keyboard
+   ------------------------------------------------------------------
+
+   gen_keyboard : if VIEW_MATRIX or VIEW_EVENT or VIEW_PAD or NMI_TO_CORE generate
+      signal matrix_state : std_logic_vector(MATRIX_KEYS + COMBOS - 1 downto 0);
+      signal nmi_alone   : std_logic;
+   begin
+
+      matrix : entity work.shell_matrix_keys
+      generic map (CLK_HZ => CORE_CLOCK_HZ(0))
+      port map (
+         i_clk       => i_clk_core(0),
+         i_cols      => i_board.keyb_col,
+         i_nmi_n     => i_board.btn_multiface_n,
+         o_rows_oe   => rows_oe,
+         o_keys      => matrix_state,
+         o_nmi_alone => nmi_alone
+      );
+
+      gen_table : if VIEW_MATRIX or VIEW_EVENT or VIEW_PAD generate
+         signal ps2_valid : std_logic;
+         signal ps2_k     : key_t;
+         signal ps2_down  : std_logic;
+         signal matrix_v  : std_logic_vector(MATRIX_KEYS - 1 downto 0);
+         signal pad_v     : std_logic_vector(4 downto 0);
+      begin
+
+         ps2 : entity work.shell_ps2_keys
+         generic map (CLK_HZ => CORE_CLOCK_HZ(0))
+         port map (
+            i_clk      => i_clk_core(0),
+            i_ps2_clk  => i_board.ps2_clk_i,
+            i_ps2_data => i_board.ps2_data_i,
+            o_valid    => ps2_valid,
+            o_key      => ps2_k,
+            o_down     => ps2_down
+         );
+
+         table : entity work.shell_key_table
+         port map (
+            i_clk       => i_clk_core(0),
+            i_ps2_valid => ps2_valid,
+            i_ps2_key   => ps2_k,
+            i_ps2_down  => ps2_down,
+            i_matrix    => matrix_state,
+            o_ps2_key   => ps2_key,
+            o_matrix    => matrix_v,
+            o_pad       => pad_v
+         );
+
+         -- matrix view: a column reads low when any selected row has a key
+         -- down in it
+         process (keyb_row, matrix_v)
+            variable col : std_logic_vector(MATRIX_COLS - 1 downto 0);
+         begin
+            col := (others => '1');
+            for r in 0 to MATRIX_ROWS - 1 loop
+               if keyb_row(r) = '0' then
+                  for c in 0 to MATRIX_COLS - 1 loop
+                     if matrix_v(r * MATRIX_COLS + c) = '1' then
+                        col(c) := '0';
+                     end if;
+                  end loop;
+               end if;
+            end loop;
+            keyb_col <= col;
+         end process;
+
+         -- pad view merges into joystick_0
+         joystick_0 <= x"00000" & (joy_left or ("0000000" & pad_v));
+
+      end generate;
+
+      gen_no_table : if not (VIEW_MATRIX or VIEW_EVENT or VIEW_PAD) generate
+         ps2_key    <= (others => '0');
+         keyb_col   <= (others => '1');
+         joystick_0 <= x"00000" & joy_left;
+      end generate;
+
+      -- NMI pressed and released alone: nmi_press high for 20 ms
+      gen_nmi : if NMI_TO_CORE generate
+         constant NMI_TICKS : positive := CORE_CLOCK_HZ(0) / 50;
+         signal nmi_count : natural range 0 to NMI_TICKS := 0;
+      begin
+         process (i_clk_core(0))
+         begin
+            if rising_edge(i_clk_core(0)) then
+               if nmi_alone = '1' then
+                  nmi_count <= NMI_TICKS;
+               elsif nmi_count /= 0 then
+                  nmi_count <= nmi_count - 1;
+               end if;
+            end if;
+         end process;
+         nmi_press <= '1' when nmi_count /= 0 else '0';
+      end generate;
+
+      gen_no_nmi : if not NMI_TO_CORE generate
+         nmi_press <= '0';
+      end generate;
+
+   end generate;
+
+   gen_no_keyboard : if not (VIEW_MATRIX or VIEW_EVENT or VIEW_PAD or NMI_TO_CORE) generate
+      ps2_key    <= (others => '0');
+      keyb_col   <= (others => '1');
+      joystick_0 <= x"00000" & joy_left;
+      nmi_press  <= '0';
+      rows_oe    <= (others => '0');
+   end generate;
+
+   joystick_1 <= x"00000" & joy_right;
 
    vga : entity work.shell_vga
    port map (
@@ -250,11 +430,15 @@ begin
    dac_right : entity work.shell_audio_dac
    port map (i_clk => i_clk_hdmi, i_sample => dac_r, o_pin => pin_r);
 
-   process (pin_l, pin_r)
+   process (pin_l, pin_r, joysel, joyp7, rows_oe)
    begin
-      o_board            <= BOARD_OUT_IDLE;
-      o_board.audioext_l <= pin_l;
-      o_board.audioext_r <= pin_r;
+      o_board             <= BOARD_OUT_IDLE;
+      o_board.audioext_l  <= pin_l;
+      o_board.audioext_r  <= pin_r;
+      o_board.joysel      <= joysel;
+      o_board.joyp7       <= joyp7;
+      o_board.keyb_row_o  <= (others => '0');
+      o_board.keyb_row_oe <= rows_oe;
    end process;
 
 end architecture;

@@ -7,6 +7,10 @@
 -- Every pin goes to the inner shell: inputs in a board_in_t, outputs from
 -- the board_out_t it drives (shell_pins_pkg). Cores never see pins.
 --
+-- ps2_clk_io and ps2_data_io, the bidirectional pins whose input side the
+-- shell reads, have an explicit IOBUF each: with the output held off, ISE
+-- cannot find the pad net of an inferred IOBUF by name.
+--
 -- XADC_VP and XADC_VN are not ports: they are dedicated analogue pins that
 -- only an XADC primitive can use.
 --
@@ -16,6 +20,9 @@
 
 library ieee;
 use ieee.std_logic_1164.all;
+
+library unisim;
+use unisim.vcomponents.all;
 
 use work.core_build_pkg.all;
 use work.shell_clocks_pkg.all;
@@ -132,6 +139,10 @@ architecture rtl of shell_top_issue4 is
    signal tmds_g      : std_logic_vector(9 downto 0);
    signal tmds_b      : std_logic_vector(9 downto 0);
    signal board_in    : board_in_t;
+   signal ps2_clk_io_t : std_logic;
+   signal ps2_clk_io_in : std_logic;
+   signal ps2_data_io_t : std_logic;
+   signal ps2_data_io_in : std_logic;
    signal board       : board_out_t;
 
 begin
@@ -190,8 +201,8 @@ begin
 
    -- input pins
    board_in.ram_data_i      <= ram_data_io;
-   board_in.ps2_clk_i       <= ps2_clk_io;
-   board_in.ps2_data_i      <= ps2_data_io;
+   board_in.ps2_clk_i       <= ps2_clk_io_in;
+   board_in.ps2_data_i      <= ps2_data_io_in;
    board_in.ps2_pin6_i      <= ps2_pin6_io;
    board_in.ps2_pin2_i      <= ps2_pin2_io;
    board_in.sd_miso         <= sd_miso_i;
@@ -240,8 +251,10 @@ begin
    ram_oe_n_o     <= board.ram_oe_n;
    ram_we_n_o     <= board.ram_we_n;
    ram_cs_n_o     <= board.ram_ce_n(0);
-   ps2_clk_io     <= board.ps2_clk_o when board.ps2_clk_oe = '1' else 'Z';
-   ps2_data_io    <= board.ps2_data_o when board.ps2_data_oe = '1' else 'Z';
+   ps2_clk_io_t <= not board.ps2_clk_oe;
+   ps2_clk_io_buf : IOBUF port map (I => board.ps2_clk_o, T => ps2_clk_io_t, O => ps2_clk_io_in, IO => ps2_clk_io);
+   ps2_data_io_t <= not board.ps2_data_oe;
+   ps2_data_io_buf : IOBUF port map (I => board.ps2_data_o, T => ps2_data_io_t, O => ps2_data_io_in, IO => ps2_data_io);
    ps2_pin6_io    <= board.ps2_pin6_o when board.ps2_pin6_oe = '1' else 'Z';
    ps2_pin2_io    <= board.ps2_pin2_o when board.ps2_pin2_oe = '1' else 'Z';
    sd_cs0_n_o     <= board.sd_cs0_n;

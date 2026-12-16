@@ -1,7 +1,7 @@
 -- StalePixels FPGA Framework: Kitchen Sink
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- Test picture at 15 kHz arcade timing.
+-- Test picture at 15 kHz arcade timing, a tone, and every input on screen.
 --
 -- clk(0) runs at 24 MHz (see core.ini). ce_pix pulses every fourth clock,
 -- so pixels run at 6 MHz.
@@ -12,16 +12,27 @@
 --          59.64 Hz
 --
 -- Picture, 320 x 240:
---   rows   0-127  eight colour bars, 40 pixels each: white, yellow, cyan,
+--   rows   0-63   eight colour bars, 40 pixels each: white, yellow, cyan,
 --                 green, magenta, red, blue, black
---   rows 128-143  a white block 8 pixels wide on black. After reset it
+--   rows  64-79   a white block 8 pixels wide on black. After reset it
 --                 starts at the left edge and moves one pixel per frame
 --                 until it reaches the right edge, where it stops.
---   rows 144-239  four ramps, 24 rows each: red, green, blue, grey. Each has
+--   rows  80-175  the input panel, 12 lines of 40 characters (below)
+--   rows 176-239  four ramps, 16 rows each: red, green, blue, grey. Each has
 --                 eight steps of 40 pixels, step n with n in the top three
 --                 bits of the channel.
 --   edges         a white line on the outermost pixels, with a black line
 --                 just inside it
+--
+-- Input panel, one character in from the left edge; anything pressed shows
+-- black on green:
+--   line 0, 1   joystick_0 and joystick_1, one letter per bit from bit 0:
+--               R L D U B C A S Y Z X M (S = Start, M = Mode)
+--   lines 2-9   left: the matrix view, one row per line, seven keys a row;
+--               right: the last eight ps2_key events, newest at the top:
+--               E0 when extended, the code in hex, DN or UP
+--   line 10     how many NMI presses have arrived (nmi_press), in hex;
+--               green while nmi_press is high
 --
 -- Every colour in the picture is RGB333. Each 8-bit channel is its three
 -- bits repeated: c2 c1 c0 c2 c1 c0 c2 c1.
@@ -36,6 +47,7 @@ use ieee.numeric_std.all;
 use ieee.math_real.all;
 
 use work.core_build_pkg.all;
+use work.font8x8_pkg.all;
 
 entity core_top is
    port (
@@ -53,7 +65,14 @@ entity core_top is
 
       AUDIO_L : out std_logic_vector(15 downto 0);
       AUDIO_R : out std_logic_vector(15 downto 0);
-      AUDIO_S : out std_logic
+      AUDIO_S : out std_logic;
+
+      joystick_0 : in  std_logic_vector(31 downto 0);
+      joystick_1 : in  std_logic_vector(31 downto 0);
+      ps2_key    : in  std_logic_vector(10 downto 0);
+      keyb_row   : out std_logic_vector(7 downto 0);   -- matrix view: low = row selected
+      keyb_col   : in  std_logic_vector(6 downto 0);   -- low = key down in a selected row
+      nmi_press  : in  std_logic
    );
 end entity;
 
@@ -110,6 +129,53 @@ architecture rtl of core_top is
    attribute rom_style of sound_l : signal is "distributed";
    attribute rom_style of sound_r : signal is "distributed";
 
+   -- input panel
+   constant PANEL_TOP  : natural := 80;
+   constant PANEL_ROWS : natural := 12;
+
+   type label_t is array (0 to 55) of string(1 to 3);
+   constant MATRIX_LABEL : label_t := (
+      "CAP", "Z  ", "X  ", "C  ", "V  ", "EXT", "UP ",
+      "A  ", "S  ", "D  ", "F  ", "G  ", "CL ", "GRP",
+      "Q  ", "W  ", "E  ", "R  ", "T  ", "TRU", "INV",
+      "1  ", "2  ", "3  ", "4  ", "5  ", "BRK", "EDT",
+      "0  ", "9  ", "8  ", "7  ", "6  ", ";  ", """  ",
+      "P  ", "O  ", "I  ", "U  ", "Y  ", ",  ", ".  ",
+      "ENT", "L  ", "K  ", "J  ", "H  ", "DEL", "RGT",
+      "SPC", "SYM", "M  ", "N  ", "B  ", "LFT", "DWN"
+   );
+   constant JOY_NAME   : string(1 to 4) := "JOY0";
+   constant JOY_LABEL  : string(1 to 12) := "RLDUBCASYZXM";
+   constant NMI_TEXT   : string(1 to 12) := "NMI PRESSES ";
+   constant HELP_TEXT  : string(1 to 34) := "LEFT MATRIX VIEW, RIGHT KEY EVENTS";
+
+   type events_t is array (0 to 7) of std_logic_vector(9 downto 0);   -- down, key
+
+   signal krow       : natural range 0 to 7 := 0;
+   signal matrix     : std_logic_vector(55 downto 0) := (others => '0');
+   signal toggle_d   : std_logic := '0';
+   signal events     : events_t := (others => (others => '0'));
+   signal event_count : natural range 0 to 8 := 0;   -- how many events have arrived, up to 8
+   signal nmi_d      : std_logic := '0';
+   signal nmi_count  : unsigned(7 downto 0) := (others => '0');
+
+   signal char_index : natural range 0 to FONT_LAST - FONT_FIRST := 0;
+   signal char_hl    : std_logic := '0';
+   signal font_row   : std_logic_vector(7 downto 0) := (others => '0');
+   attribute rom_style of font_row : signal is "distributed";
+   signal font_hl    : std_logic := '0';
+
+   function hex(v : std_logic_vector(3 downto 0)) return natural is
+      variable n : natural range 0 to 15;
+   begin
+      n := to_integer(unsigned(v));
+      if n < 10 then
+         return 48 + n;
+      else
+         return 55 + n;
+      end if;
+   end function;
+
 begin
 
    clk_sys <= clk(0);
@@ -153,6 +219,128 @@ begin
       end if;
    end process;
 
+   -- inputs: scan the matrix view one row a clock, keep the last eight
+   -- key events, count NMI presses
+
+   process (clk_sys)
+   begin
+      if rising_edge(clk_sys) then
+         -- keyb_col answers the row keyb_row selects now
+         krow <= (krow + 1) mod 8;
+         for r in 0 to 7 loop
+            if krow = r then
+               matrix(r * 7 + 6 downto r * 7) <= not keyb_col;
+            end if;
+         end loop;
+
+         toggle_d <= ps2_key(10);
+         if ps2_key(10) /= toggle_d then
+            for i in 7 downto 1 loop
+               events(i) <= events(i - 1);
+            end loop;
+            events(0) <= ps2_key(9 downto 0);
+            if event_count /= 8 then
+               event_count <= event_count + 1;
+            end if;
+         end if;
+
+         nmi_d <= nmi_press;
+         if nmi_press = '1' and nmi_d = '0' then
+            nmi_count <= nmi_count + 1;
+         end if;
+      end if;
+   end process;
+
+   gen_rows : for r in 0 to 7 generate
+      keyb_row(r) <= '0' when krow = r else '1';
+   end generate;
+
+   -- panel text for the pixel the next ce_pix sends: the character and
+   -- whether it shows pressed (ce_div 1), then its font row (ce_div 2)
+
+   process (clk_sys)
+      variable tr, tc : natural range 0 to 63;
+      variable code   : natural range FONT_FIRST to FONT_LAST;
+      variable hl     : std_logic;
+      variable joy    : std_logic_vector(31 downto 0);
+      variable e      : std_logic_vector(9 downto 0);
+      variable cell   : natural range 0 to 7;
+      variable pos    : natural range 0 to 39;
+   begin
+      if rising_edge(clk_sys) then
+         if ce_div = 1 then
+            tr   := vcount / 8 mod 64;
+            tc   := (hcount / 8 + 63) mod 64;   -- one character in from the left edge
+            code := 32;
+            hl   := '0';
+            if vcount < PANEL_TOP or vcount >= PANEL_TOP + PANEL_ROWS * 8 or hcount >= H_VISIBLE then
+               null;
+            elsif tr - PANEL_TOP / 8 <= 1 then
+               tr := tr - PANEL_TOP / 8;
+               if tr = 0 then
+                  joy := joystick_0;
+               else
+                  joy := joystick_1;
+               end if;
+               if tc < 4 then
+                  code := character'pos(JOY_NAME(tc + 1));
+                  if tc = 3 and tr = 1 then
+                     code := 49;
+                  end if;
+               elsif tc >= 5 and tc < 28 and (tc - 5) mod 2 = 0 then
+                  code := character'pos(JOY_LABEL((tc - 5) / 2 + 1));
+                  hl   := joy((tc - 5) / 2);
+               elsif tc >= 29 and tc < 37 then
+                  pos  := 36 - tc;   -- hex digit, most significant first
+                  code := hex(std_logic_vector(shift_right(unsigned(joy), pos * 4)(3 downto 0)));
+               end if;
+            elsif tr - PANEL_TOP / 8 <= 9 then
+               tr := tr - PANEL_TOP / 8;
+               if tc < 28 then
+                  cell := tc / 4;
+                  if tc mod 4 < 3 then
+                     code := character'pos(MATRIX_LABEL((tr - 2) * 7 + cell)(tc mod 4 + 1));
+                  end if;
+                  hl := matrix((tr - 2) * 7 + cell);
+               elsif tc >= 29 and tc < 37 then
+                  e := events(tr - 2);
+                  if tr - 2 < event_count then
+                     case tc - 29 is
+                        when 0 => if e(8) = '1' then code := 69; end if;   -- E
+                        when 1 => if e(8) = '1' then code := 48; end if;   -- 0
+                        when 3 => code := hex(e(7 downto 4));
+                        when 4 => code := hex(e(3 downto 0));
+                        when 6 => if e(9) = '1' then code := 68; else code := 85; end if;   -- D, U
+                        when 7 => if e(9) = '1' then code := 78; else code := 80; end if;   -- N, P
+                        when others => null;
+                     end case;
+                  end if;
+               end if;
+            elsif tr - PANEL_TOP / 8 = 10 then
+               if tc < 12 then
+                  code := character'pos(NMI_TEXT(tc + 1));
+               elsif tc = 12 then
+                  code := hex(std_logic_vector(nmi_count(7 downto 4)));
+               elsif tc = 13 then
+                  code := hex(std_logic_vector(nmi_count(3 downto 0)));
+               end if;
+               if tc < 14 then
+                  hl := nmi_press;
+               end if;
+            elsif tr - PANEL_TOP / 8 = 11 then
+               if tc < 34 then
+                  code := character'pos(HELP_TEXT(tc + 1));
+               end if;
+            end if;
+            char_index <= code - FONT_FIRST;
+            char_hl   <= hl;
+         elsif ce_div = 2 then
+            font_row <= FONT(char_index * 8 + vcount mod 8);   -- PANEL_TOP is a multiple of 8
+            font_hl  <= char_hl;
+         end if;
+      end if;
+   end process;
+
    process (clk_sys)
       variable bar  : natural range 0 to 7;
       variable rgb  : std_logic_vector(8 downto 0);
@@ -167,7 +355,7 @@ begin
                rgb := "111111111";
             elsif hcount = 1 or hcount = H_VISIBLE - 2 or vcount = 1 or vcount = V_VISIBLE - 2 then
                rgb := "000000000";
-            elsif vcount < 128 then
+            elsif vcount < 64 then
                case bar is
                   when 0      => rgb := "111111111";   -- white
                   when 1      => rgb := "111111000";   -- yellow
@@ -178,17 +366,28 @@ begin
                   when 6      => rgb := "000000111";   -- blue
                   when others => rgb := "000000000";   -- black
                end case;
-            elsif vcount < 144 then
+            elsif vcount < 80 then
                if hcount >= block_x and hcount < block_x + BLOCK_W then
                   rgb := "111111111";
                else
                   rgb := "000000000";
                end if;
-            elsif vcount < 168 then
-               rgb := step & "000" & "000";
+            elsif vcount < PANEL_TOP + PANEL_ROWS * 8 then
+               -- text: white on black, or black on green when pressed
+               if (font_row(hcount mod 8) xor font_hl) = '1' then
+                  if font_hl = '1' then
+                     rgb := "000110000";
+                  else
+                     rgb := "111111111";
+                  end if;
+               else
+                  rgb := "000000000";
+               end if;
             elsif vcount < 192 then
+               rgb := step & "000" & "000";
+            elsif vcount < 208 then
                rgb := "000" & step & "000";
-            elsif vcount < 216 then
+            elsif vcount < 224 then
                rgb := "000" & "000" & step;
             else
                rgb := step & step & step;
