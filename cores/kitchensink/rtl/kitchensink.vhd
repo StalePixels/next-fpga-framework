@@ -54,7 +54,8 @@
 -- bits repeated: c2 c1 c0 c2 c1 c0 c2 c1.
 --
 -- Sound: a sine tone on each channel, 440 Hz on the left and 880 Hz on the
--- right, at half full scale, signed. A new sample every
+-- right, at half full scale, signed. Once DIP switch bytes have arrived,
+-- bit 7 of byte 0 at 0 (the test games' Demo sound Off) silences both. A new sample every
 -- CORE_CLOCK_HZ(0) / AUDIO_SAMPLE_RATE clocks (core.ini [audio]).
 
 library ieee;
@@ -204,6 +205,8 @@ architecture rtl of core_top is
    signal ram_first  : bytes_t := (others => (others => '0'));
    type dips_t is array (0 to 7) of std_logic_vector(7 downto 0);
    signal dips       : dips_t := (others => (others => '0'));
+   signal dips_in    : std_logic := '0';   -- DIP switch bytes have arrived
+   signal mute       : std_logic;
 
    signal char_index : natural range 0 to FONT_LAST - FONT_FIRST := 0;
    signal char_hl    : std_logic := '0';
@@ -454,6 +457,7 @@ begin
             rx_sum   <= rx_sum + unsigned(ioctl_dout);
          end if;
          if ioctl_wr = '1' and ioctl_index = x"FE" then
+            dips_in <= '1';
             for i in 0 to 7 loop
                if unsigned(ioctl_addr) = i then
                   dips(i) <= ioctl_dout;
@@ -573,8 +577,12 @@ begin
       end if;
    end process;
 
-   AUDIO_L <= std_logic_vector(sound_l);
-   AUDIO_R <= std_logic_vector(sound_r);
+   -- DIP switch byte 0 bit 7 (Demo sound in the test games) off mutes the
+   -- tone, once DIP switch bytes have arrived
+   mute <= dips_in and not dips(0)(7);
+
+   AUDIO_L <= (others => '0') when mute = '1' else std_logic_vector(sound_l);
+   AUDIO_R <= (others => '0') when mute = '1' else std_logic_vector(sound_r);
    AUDIO_S <= '1';
 
    R <= r3 & r3 & r3(2 downto 1);
