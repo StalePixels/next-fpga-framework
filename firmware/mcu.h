@@ -56,6 +56,7 @@ struct game {
     uint32_t cluster, size;
     uint8_t name_len;
     uint8_t name[GAME_NAME];          /* tile codes */
+    uint8_t sfn[8];                   /* the file's short name, without .NCR */
 };
 
 /* fills g with up to max game files from the folder at cluster dir;
@@ -67,8 +68,16 @@ int ncr_list(uint32_t dir, struct game *g, int max);
 #define LOAD_BAD_FILE   2
 #define LOAD_CRC_ERROR  3
 
-/* loads a game file through the download port */
+/* loads a game file through the download port; dip_raw then holds its DIP
+ * switch records (dip_records of them, dip_len bytes) */
 int ncr_load(const struct game *g);
+extern uint8_t dip_raw[512];
+extern uint32_t dip_len, dip_records;
+
+/* the game's DIP switch settings file in the core's folder: read n bytes
+ * (0 when there is no file of that size), or write them, creating the file */
+int dip_read(uint32_t folder, const struct game *g, uint8_t *bytes, uint32_t n);
+int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint32_t n);
 
 /* runs the HUD with the core's shell.cfg (len bytes, in buf) and the
  * core's folder; does not return */

@@ -282,7 +282,7 @@ The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs
 
 The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
 
-`firmware/build.py` builds the program and writes `shell/common/shell_mcu_program_pkg.vhd`. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated file is in the repository, so building a core needs none of them.
+`firmware/build.py` builds the program and writes `shell/common/shell_mcu_program_pkg.vhd`. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated file is in the repository, so building a core needs none of them. The program, its data and its stack share the 16 KB RAM, and the link fails when less than 768 bytes are left for the stack.
 
 ## HUD
 
@@ -336,7 +336,35 @@ blocks =
 
 Each block line is an `ioctl_index`, a start address and a file relative to `game.ini`. The blocks load in the order listed.
 
-The file holds, in order: the bytes `SPNC`, a format version (1), the name's length, the number of load records and the number of DIP switch records; the name in tile codes; the load records, 12 bytes each (index, three zero bytes, then the address and the length, 32 bits each, low byte first); the DIP switch records, each a length byte and that many bytes; the CRC-32 (as zlib computes it, low byte first) of every byte of the file but these four; then the ROM data of each load record in turn. Everything before the ROM data fits in the first 512 bytes.
+An optional `[dips]` section gives the game's DIP switches:
+
+```
+[dips]
+default = 96,00
+switches =
+    Lives; 0,1; 1,2,3,5
+    Bonus; 4; Off,On
+```
+
+`default` is the DIP switch bytes, in hex: the game's defaults. Each switch line is a name, its bits (one bit, or the first and last) and its choices, whose values count up from 0. A switch is 1 to 8 bits, within at most 8 bytes. `mra = game.mra` in `[dips]` instead takes the defaults and switches from a MiSTer MRA file's `<switches>` entry, with each `<dip>`'s `name`, `bits`, `ids` and optional `values`.
+
+The file holds, in order: the bytes `SPNC`, a format version (1), the name's length, the number of load records and the number of DIP switch records; the name in tile codes; the load records, 12 bytes each (index, three zero bytes, then the address and the length, 32 bits each, low byte first); the DIP switch records, each a length byte and that many bytes (below); the CRC-32 (as zlib computes it, low byte first) of every byte of the file but these four; then the ROM data of each load record in turn. Everything before the ROM data fits in the first 512 bytes.
+
+A DIP switch record starts with its kind. Kind 0 holds the defaults: the byte count, then the bytes. Kind 1 is a switch: its first bit, its bit count, its choice count, its name's length and the name in tile codes, then for each choice its value, its text's length and the text in tile codes.
+
+## DIP switches
+
+A loaded game with DIP switch records adds **DIP switches** to the HUD menu. It lists each switch with its choice; the left and right keys, or select, change the choice. The list ends with three choices:
+
+- **Save**: apply the settings and write them to the game's settings file.
+- **Exit**: apply them for this session only.
+- **Cancel**: discard the changes.
+
+The shell applies the settings by sending the DIP switch bytes through the download port with `ioctl_index` 254, from address 0, as MiSTer does. It does not reset the core: a core that needs a reset for new settings resets itself.
+
+A game's settings file is in the core's folder, with the game file's short name and the extension `DIP`: `KSTEST1.NCR` has `KSTEST1.DIP`. It holds the DIP switch bytes. When a game loads, the shell sends the bytes from its settings file, or the game's defaults when there is no settings file of the right size. Save creates the file the first time and writes it after that. The `.ncr` is never written. Deleting the settings file returns the game to its defaults.
+
+To create the file, the microcontroller takes a free entry in the folder's directory and the first free cluster from the FSInfo hint on, and marks it in every FAT copy. It does not update the FSInfo free cluster count. A folder whose directory has no free entry cannot take a new settings file: Save then shows `Save error`.
 
 ## Board pins
 
@@ -360,19 +388,20 @@ The button passes the same debounce filter as on the ZX Spectrum Next core, so a
 Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 384 × 262 pixels per frame with 320 × 240 visible, for 15.625 kHz lines and 59.64 Hz frames. On VGA it shows at 31.25 kHz. On HDMI it shows as 720 × 480 at 59.64 Hz, each core line on two HDMI lines and each core pixel on two or three HDMI pixels.
 
 - Eight colour bars across the top: white, yellow, cyan, green, magenta, red, blue, black.
-- Under the bars, a white block that starts at the left edge after a reset and moves one pixel per frame. It stops at the right edge, about 5 seconds after a reset.
+- Under the bars, a white block, 8 pixels high, that starts at the left edge after a reset and moves one pixel per frame. It stops at the right edge, about 5 seconds after a reset.
 - The input panel, with anything pressed in black on green:
   - `JOY0` and `JOY1`: one letter per bit of `joystick_0` and `joystick_1` (R L D U B C A S Y Z X M, S for Start and M for Mode), then the whole value in hex.
   - The matrix view, the Next's rows and columns as the keys' names, and beside it the last eight `ps2_key` events, newest at the top: E0 for an extended key, the code in hex, DN or UP.
   - `NMI PRESSES`: how many `nmi_press` pulses have arrived, green while one is high.
   - Beside it, `settings`: `SD` and `FAT` show whether the SD card and its FAT32 file system were found, and `DBL`, `60HZ` and `SND` the `scandoubler`, `50_60hz` and `hdmisound` values.
-  - `LD`: the download port. `I` is the last `ioctl_index`, `N` the bytes received since the last reset and `S` their sum. `R` is the sum of the whole 2 KB load RAM and the six bytes after it are the RAM's first bytes, both read back from the RAM after each download. All in hex.
+  - `LD`: the download port. `I` is the last `ioctl_index`, `N` the bytes received since the last reset and `S` their sum. `R` is the sum of the whole 2 KB load RAM and the six bytes after it are the RAM's first bytes, both read back from the RAM after each download. All in hex. Downloads with index 254 do not count here.
+  - `DIP`: the DIP switch bytes 0 to 7, in hex, as the last index 254 download left them.
 - Four ramps along the bottom: red, green, blue and grey, each in eight steps, one for each RGB333 level.
 - A white line on the outermost pixels, with a black line just inside it.
 
 Kitchen Sink builds with all three keyboard views and `nmi = core`. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
 
-Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, whatever the index. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what line `LD` shows after each one: two that load, and one with a changed byte, which shows `CRC error`.
+Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, except with index 254, whose bytes 0 to 7 are its DIP switch bytes. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what lines `LD` and `DIP` show after each one: two that load, with test DIP switches, and one with a changed byte, which shows `CRC error`.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
 
@@ -387,7 +416,7 @@ The board logic comes from the ZX Spectrum Next core, <https://gitlab.com/Spectr
 - `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
 - `md6_joystick_connector_x2.vhd` (both pad ports), from `cores/zxnext/src/input/`
 
-The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table and the microcontroller's register file, which are LUT RAM on purpose. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
+The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table and the microcontroller's register file, which are LUT RAM on purpose, and add 0.1 ns of hold uncertainty to the clocks from the PLL and MMCM, so the router leaves every hold check at least that much margin. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
 
 SERV comes from <https://github.com/olofk/serv> at commit `f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8`. The files in `shell/upstream/serv/` are unchanged copies from its `rtl/` directory, with its ISC licence in `shell/upstream/serv/LICENSE`. The shell uses `serv_top` and `serv_rf_ram_if` with its own register file RAM, in place of SERV's `serv_rf_top`. ISE does not accept `$clog2`, so `tools/serv_ise.py` writes `shell/serv_ise/serv_rf_ram_if.v`, the one file that uses it, with each `$clog2` replaced by its value for the shell's SERV build. Nothing else in that copy changes.
 

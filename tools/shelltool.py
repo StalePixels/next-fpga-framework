@@ -33,13 +33,23 @@ loads:
     blocks =
         <ioctl_index> <address> <file>
         ...
+    [dips]
+    default = <byte>,<byte>,...
+    switches =
+        <name>; <bits>; <choice>,<choice>,...
+        ...
 
 Each block is a file, relative to game.ini, sent through the download port
-with that index from that address, in the order listed.
+with that index from that address, in the order listed. [dips] is optional:
+default gives the DIP switch bytes, in hex, and each switch line its name,
+its bits (one bit number, or the first and last, as "0,1") and its choices,
+whose values count up from 0. "mra = <file.mra>" in [dips] takes the same
+from a MiSTer MRA file's <switches> entry instead.
 """
 
 import argparse
 import configparser
+import xml.etree.ElementTree as ElementTree
 import math
 import pathlib
 import struct
@@ -97,6 +107,16 @@ CFG_GAMES = 3          # the HUD has the game list; no data
 #      these four
 #      the ROM data: each load record's bytes, in record order
 # The header and the CRC fit in the first 512 bytes, one card sector.
+# DIP switch records: the first byte is the kind.
+#   0  the defaults: the byte count, then the DIP switch bytes
+#   1  a switch: its first bit, its bit count (1 to 8), its choice count,
+#      its name's length, the name in tile codes, then for each choice its
+#      value, its text's length and the text in tile codes
+# The shell sends the DIP switch bytes through the download port with
+# ioctl_index 254, from address 0.
+DIP_DEFAULTS = 0
+DIP_SWITCH = 1
+DIP_BYTES_MAX = 8
 NCR_MAGIC = b"SPNC"
 NCR_VERSION = 1
 NCR_HEADER_MAX = 512
@@ -297,6 +317,81 @@ def ncr_build(name_tiles, loads, dips=()):
     return bytes(head) + struct.pack("<I", crc) + data
 
 
+def dip_records(where, default, switches):
+    """DIP switch records from the default bytes and switches as
+    (name, first_bit, bit_count, [(value, text), ...])."""
+    if not 1 <= len(default) <= DIP_BYTES_MAX:
+        raise ToolError(f"{where}: the DIP switch default is 1 to {DIP_BYTES_MAX} bytes")
+    recs = [bytes([DIP_DEFAULTS, len(default)]) + bytes(default)]
+    for name, first, count, choices in switches:
+        if not 1 <= count <= 8 or first + count > 8 * len(default):
+            raise ToolError(f"{where}: DIP switch {name}: bits {first} to "
+                            f"{first + count - 1} are outside the default bytes")
+        if not choices or len(choices) > 255:
+            raise ToolError(f"{where}: DIP switch {name} has no choices, or too many")
+        tiles = tile_codes(f"{where}: DIP switch name", name)
+        rec = bytearray([DIP_SWITCH, first, count, len(choices), len(tiles)]) + tiles
+        for value, text in choices:
+            if not 0 <= value < 2 ** count:
+                raise ToolError(f"{where}: DIP switch {name}: value {value} does not "
+                                f"fit {count} bits")
+            t = tile_codes(f"{where}: DIP switch choice", text)
+            rec += bytes([value, len(t)]) + t
+        if len(rec) > 255:
+            raise ToolError(f"{where}: DIP switch {name} is longer than 255 bytes")
+        recs.append(bytes(rec))
+    return recs
+
+
+def bit_range(where, text):
+    parts = [int(b) for b in text.split(",")]
+    if len(parts) == 1:
+        parts *= 2
+    if len(parts) != 2 or parts[1] < parts[0]:
+        raise ToolError(f"{where}: bits '{text}' is not one bit or first,last")
+    return parts[0], parts[1] - parts[0] + 1
+
+
+def dips_from_mra(path):
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (OSError, ElementTree.ParseError) as e:
+        raise ToolError(f"{path}: {e}")
+    sw = root.find("switches")
+    if sw is None:
+        raise ToolError(f"{path}: no <switches> entry")
+    default = [int(b, 16) for b in sw.get("default", "").split(",") if b.strip()]
+    switches = []
+    for dip in sw.findall("dip"):
+        name = dip.get("name", "")
+        first, count = bit_range(f"{path}: dip {name}", dip.get("bits", ""))
+        ids = [t.strip() for t in dip.get("ids", "").split(",")]
+        values = dip.get("values")
+        vals = [int(v, 0) for v in values.split(",")] if values else list(range(len(ids)))
+        if len(vals) != len(ids):
+            raise ToolError(f"{path}: dip {name}: ids and values differ in number")
+        switches.append((name, first, count, list(zip(vals, ids))))
+    return dip_records(str(path), default, switches)
+
+
+def dips_from_ini(path, section):
+    if "mra" in section:
+        return dips_from_mra(path.parent / section["mra"].strip())
+    try:
+        default = [int(b, 16) for b in section.get("default", "").split(",") if b.strip()]
+    except ValueError:
+        raise ToolError(f"{path}: [dips] default must be hex bytes")
+    switches = []
+    for line in section.get("switches", "").strip().splitlines():
+        parts = [p.strip() for p in line.split(";")]
+        if len(parts) != 3:
+            raise ToolError(f"{path}: [dips] '{line}' is not <name>; <bits>; <choices>")
+        first, count = bit_range(f"{path}: [dips] {parts[0]}", parts[1])
+        texts = [t.strip() for t in parts[2].split(",")]
+        switches.append((parts[0], first, count, list(enumerate(texts))))
+    return dip_records(str(path), default, switches)
+
+
 def ncr_from_ini(path):
     if not path.is_file():
         raise ToolError(f"{path}: not found")
@@ -324,7 +419,8 @@ def ncr_from_ini(path):
         loads.append((index, address, f.read_bytes()))
     if not loads:
         raise ToolError(f"{path}: [load] lists no blocks")
-    return ncr_build(tile_codes(f"{path}: [game] name", name), loads)
+    dips = dips_from_ini(path, ini["dips"]) if "dips" in ini else []
+    return ncr_build(tile_codes(f"{path}: [game] name", name), loads, dips)
 
 
 def solve_audio_ncts(pix_hz):

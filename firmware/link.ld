@@ -12,6 +12,8 @@ SECTIONS
     .rodata : { *(.rodata*) *(.srodata*) } > ram
     .data : { *(.data*) *(.sdata*) } > ram
     .bss : { *(.bss*) *(.sbss*) *(COMMON) } > ram
+    __bss_end = .;
     __stack_top = ORIGIN(ram) + LENGTH(ram);
+    ASSERT(__stack_top - __bss_end >= 768, "less than 768 bytes of RAM left for the stack")
     /DISCARD/ : { *(.comment) *(.riscv.attributes) }
 }

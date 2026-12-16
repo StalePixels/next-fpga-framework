@@ -696,10 +696,15 @@ set_property PACKAGE_PIN B13 [get_ports vsync_o]
 
 create_clock -period 20.000 -name clk50 [get_ports clock_50_i]
 
-# Registers named cdc_meta take a level from another clock domain: the
-# first register of each shell_sync, and the audio sample register in
-# shell_audio, which loads only while its handshake holds the answer still.
+# Registers named cdc_meta take a value from another clock domain: the
+# first register of each two-register synchroniser (shell_sync, the audio
+# sample in shell_audio, the download port's address, data and index in
+# shell_ioctl).
 set_false_path -to [get_cells -hierarchical -filter {NAME =~ *cdc_meta*}]
+
+# Hold margin: the router meets every hold check with 0.1 ns to spare, so
+# paths that cross a clock region with a short data path keep real margin.
+set_clock_uncertainty -hold 0.100 [get_clocks -of_objects [get_pins -hierarchical -filter {NAME =~ clocks/*/CLKOUT*}]]
 
 # The key-state table is LUT RAM on purpose (ram_style "distributed" in
 # shell_key_table.vhd); methodology check SYNTH-5 reports that choice.

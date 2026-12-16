@@ -14,12 +14,12 @@
 -- Picture, 320 x 240:
 --   rows   0-63   eight colour bars, 40 pixels each: white, yellow, cyan,
 --                 green, magenta, red, blue, black
---   rows  64-79   a white block 8 pixels wide on black. After reset it
+--   rows  64-71   a white block 8 pixels wide on black. After reset it
 --                 starts at the left edge and moves one pixel per frame
 --                 until it reaches the right edge, where it stops. Reset
 --                 restarts only the block: the picture's timing runs on, so
 --                 the HUD shows while the shell holds the core in reset.
---   rows  80-175  the input panel, 12 lines of 40 characters (below)
+--   rows  72-175  the input panel, 13 lines of 40 characters (below)
 --   rows 176-239  four ramps, 16 rows each: red, green, blue, grey. Each has
 --                 eight steps of 40 pixels, step n with n in the top three
 --                 bits of the channel.
@@ -43,9 +43,12 @@
 --               of the whole 2 KB load RAM (R) and its first six bytes, all
 --               in hex. R and the bytes are read back from the RAM after
 --               each download.
+--   line 12     the DIP switch bytes, 0 to 7, in hex
 --
--- Download port: a byte with ioctl_addr below 2048 goes into the 2 KB load
--- RAM, whatever ioctl_index is. ioctl_wait stays low.
+-- Download port: with ioctl_index 254 (DIP switches), a byte with
+-- ioctl_addr below 8 goes into the DIP switch bytes. With any other index,
+-- a byte with ioctl_addr below 2048 goes into the 2 KB load RAM, and counts
+-- in line 11. ioctl_wait stays low.
 --
 -- Every colour in the picture is RGB333. Each 8-bit channel is its three
 -- bits repeated: c2 c1 c0 c2 c1 c0 c2 c1.
@@ -151,8 +154,8 @@ architecture rtl of core_top is
    attribute rom_style of sound_r : signal is "distributed";
 
    -- input panel
-   constant PANEL_TOP  : natural := 80;
-   constant PANEL_ROWS : natural := 12;
+   constant PANEL_TOP  : natural := 72;
+   constant PANEL_ROWS : natural := 13;
 
    type label_t is array (0 to 55) of string(1 to 3);
    constant MATRIX_LABEL : label_t := (
@@ -170,6 +173,7 @@ architecture rtl of core_top is
    constant NMI_TEXT   : string(1 to 12) := "NMI PRESSES ";
    constant SET_TEXT   : string(1 to 24) := "SD0 FAT0 DBL0 60HZ0 SND0";
    constant LOAD_TEXT  : string(1 to 25) := "LD I00 N0000 S0000 R0000 ";
+   constant DIP_TEXT   : string(1 to 4) := "DIP ";
 
    type events_t is array (0 to 7) of std_logic_vector(9 downto 0);   -- down, key
 
@@ -198,6 +202,8 @@ architecture rtl of core_top is
    signal scan_acc   : unsigned(15 downto 0) := (others => '0');
    signal ram_sum    : unsigned(15 downto 0) := (others => '0');
    signal ram_first  : bytes_t := (others => (others => '0'));
+   type dips_t is array (0 to 7) of std_logic_vector(7 downto 0);
+   signal dips       : dips_t := (others => (others => '0'));
 
    signal char_index : natural range 0 to FONT_LAST - FONT_FIRST := 0;
    signal char_hl    : std_logic := '0';
@@ -399,6 +405,17 @@ begin
                      code := hex(ram_first(pos / 2)(3 downto 0));
                   end if;
                end if;
+            elsif tr - PANEL_TOP / 8 = 12 then
+               if tc < 4 then
+                  code := character'pos(DIP_TEXT(tc + 1));
+               elsif tc < 20 then
+                  pos := tc - 4;
+                  if pos mod 2 = 0 then
+                     code := hex(dips(pos / 2)(7 downto 4));
+                  else
+                     code := hex(dips(pos / 2)(3 downto 0));
+                  end if;
+               end if;
             end if;
             char_index <= code - FONT_FIRST;
             char_hl   <= hl;
@@ -417,7 +434,7 @@ begin
    process (clk_sys)
    begin
       if rising_edge(clk_sys) then
-         if ioctl_wr = '1' and unsigned(ioctl_addr(26 downto 11)) = 0 then
+         if ioctl_wr = '1' and ioctl_index /= x"FE" and unsigned(ioctl_addr(26 downto 11)) = 0 then
             load_ram(to_integer(unsigned(ioctl_addr(10 downto 0)))) <= ioctl_dout;
          end if;
          scan_data <= load_ram(scan_addr);
@@ -432,11 +449,18 @@ begin
          if reset = '1' and reset_d = '0' then
             rx_count <= (others => '0');
             rx_sum   <= (others => '0');
-         elsif ioctl_wr = '1' then
+         elsif ioctl_wr = '1' and ioctl_index /= x"FE" then
             rx_count <= rx_count + 1;
             rx_sum   <= rx_sum + unsigned(ioctl_dout);
          end if;
-         if ioctl_download = '1' and dl_d = '0' then
+         if ioctl_wr = '1' and ioctl_index = x"FE" then
+            for i in 0 to 7 loop
+               if unsigned(ioctl_addr) = i then
+                  dips(i) <= ioctl_dout;
+               end if;
+            end loop;
+         end if;
+         if ioctl_download = '1' and dl_d = '0' and ioctl_index /= x"FE" then
             ld_index <= ioctl_index;
          end if;
 
@@ -493,7 +517,7 @@ begin
                   when 6      => rgb := "000000111";   -- blue
                   when others => rgb := "000000000";   -- black
                end case;
-            elsif vcount < 80 then
+            elsif vcount < PANEL_TOP then
                if hcount >= block_x and hcount < block_x + BLOCK_W then
                   rgb := "111111111";
                else
