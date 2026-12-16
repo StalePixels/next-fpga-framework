@@ -281,7 +281,7 @@ The HUD is a ZX Spectrum-style overlay: 32 × 24 cells of 8 × 8 pixels in the m
 - A tilemap and an attribute map, one byte per cell each. The attribute is the Spectrum's: ink, paper and bright. Bit 7, the Spectrum's flash bit, makes the cell transparent: the core's picture shows and the tile is not drawn.
 - Its 4 KB memory is one block RAM port for the microcontroller, which writes it, and one for the video side, which reads each cell's tile row and attribute during the cell before it.
 
-The microcontroller carries the font: the ZX Spectrum character set, with an up arrow at 0x5E, `£` at 0x60 and `©` at 0x7F, as tile codes 32 to 127, plus tile 1, the diagonal half cell that draws the menu's colour stripes. The glyphs come from Daniel Hepper's `font8x8` (public domain).
+The microcontroller carries the font: the ZX Spectrum character set from the ZX Spectrum 48K ROM (0x3D00 to 0x3FFF, Amstrad's copyright, used with Amstrad's permission), with an up arrow at 0x5E, `£` at 0x60 and `©` at 0x7F, as tile codes 32 to 127, plus tile 1, the diagonal half cell that draws the menu's colour stripes.
 
 The core's folder `/machines/<dir>/` holds `shell.cfg`, which the tool makes. At start the microcontroller looks for it, by the short name `dir` that the tool puts into the shell. With no `shell.cfg` there is no HUD: the core starts and DRIVE does nothing. The core starts at once in either case.
 
@@ -368,4 +368,4 @@ Every input pin reaches the inner shell, which reads the buttons, pads, matrix k
 
 ## Licence
 
-GPL-3. The upstream board logic is GPL-3, so every core built into a bitstream with the shell must be GPL-3 compatible. The two HDMI serialiser files are under a BSD 2-clause licence, given in each file. SERV is under the ISC licence.
+GPL-3. The upstream board logic is GPL-3, so every core built into a bitstream with the shell must be GPL-3 compatible. The two HDMI serialiser files are under a BSD 2-clause licence, given in each file. SERV is under the ISC licence. The HUD font is the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
