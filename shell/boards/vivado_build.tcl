@@ -21,6 +21,11 @@ set_property target_language VHDL [current_project]
 # It is about synthesis run time, not about the design.
 set_msg_config -id {Synth 8-7080} -new_severity INFO
 
+# Synth 8-7129 reports each input of shell_main's i_board record that the
+# shell does not read yet. Every input pin reaches the inner shell; one that
+# no feature reads is expected, so for i_board only it becomes a note.
+set_msg_config -id {Synth 8-7129} -string {{i_board[}} -new_severity INFO
+
 add_files [concat $shell_files $board_files \
    [list $gen_dir/$board/shell_clocks.vhd] $core_files]
 add_files -fileset constrs_1 [glob $shell_dir/boards/$board/*.xdc]

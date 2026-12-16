@@ -3,11 +3,9 @@
 --
 -- Board top for the ZX Spectrum Next KS1 (Issue 2), xc6slx16.
 --
--- Ports and pin names follow the upstream zxnext_top_issue2. Every
--- output and bidirectional pin is a port, driven from the inner shell's
--- board_out_t (shell_pins_pkg); input pins are ports once the shell reads
--- them, and bidirectional pins the shell never releases (bus_rd_n_io) are
--- outputs. Cores never see pins.
+-- Ports, directions and pin names follow the upstream zxnext_top_issue2.
+-- Every pin goes to the inner shell: inputs in a board_in_t, outputs from
+-- the board_out_t it drives (shell_pins_pkg). Cores never see pins.
 --
 -- Reboot to flash slot 0 uses the upstream flashboot (ICAP_SPARTAN6).
 -- ICAP on the Spartan-6 needs a clock of 20 MHz or less, so flashboot runs
@@ -37,7 +35,7 @@ entity shell_top_issue2 is
       hdmi_p_o          : out    std_logic_vector(3 downto 0);
       hdmi_n_o          : out    std_logic_vector(3 downto 0);
 
-      -- the other output and bidirectional pins
+      -- the other pins
       ram_addr_o        : out    std_logic_vector(18 downto 0);
       ram_data_io       : inout  std_logic_vector(15 downto 0);
       ram_oe_n_o        : out    std_logic;
@@ -51,37 +49,56 @@ entity shell_top_issue2 is
       sd_cs1_n_o        : out    std_logic;
       sd_sclk_o         : out    std_logic;
       sd_mosi_o         : out    std_logic;
+      sd_miso_i         : in     std_logic;
       flash_cs_n_o      : out    std_logic;
       flash_sclk_o      : out    std_logic;
       flash_mosi_o      : out    std_logic;
+      flash_miso_i      : in     std_logic;
       flash_wp_o        : out    std_logic;
       flash_hold_o      : out    std_logic;
+      joyp1_i           : in     std_logic;
+      joyp2_i           : in     std_logic;
+      joyp3_i           : in     std_logic;
+      joyp4_i           : in     std_logic;
+      joyp6_i           : in     std_logic;
       joyp7_o           : out    std_logic;
+      joyp9_i           : in     std_logic;
       joysel_o          : out    std_logic;
       audioext_l_o      : out    std_logic;
       audioext_r_o      : out    std_logic;
       audioint_o        : out    std_logic;
+      ear_port_i        : in     std_logic;
       mic_port_o        : out    std_logic;
+      btn_divmmc_n_i    : in     std_logic;
+      btn_multiface_n_i : in     std_logic;
       keyb_row_o        : out    std_logic_vector( 7 downto 0);
+      keyb_col_i        : in     std_logic_vector( 6 downto 0);
       bus_rst_n_io      : inout  std_logic;
       bus_clk35_o       : out    std_logic;
       bus_addr_o        : out    std_logic_vector(15 downto 0);
       bus_data_io       : inout  std_logic_vector( 7 downto 0);
       bus_int_n_io      : inout  std_logic;
+      bus_int_in_i      : in     std_logic;
+      bus_nmi_n_i       : in     std_logic;
       bus_ramcs_io      : inout  std_logic;
+      bus_romcs_i       : in     std_logic;
+      bus_wait_n_i      : in     std_logic;
       bus_halt_n_o      : out    std_logic;
       bus_iorq_n_o      : out    std_logic;
       bus_m1_n_o        : out    std_logic;
       bus_mreq_n_o      : out    std_logic;
-      bus_rd_n_io       : out    std_logic;   -- driven, not read
+      bus_rd_n_io       : inout  std_logic;
       bus_wr_n_o        : out    std_logic;
       bus_rfsh_n_o      : out    std_logic;
+      bus_busreq_n_i    : in     std_logic;
       bus_busack_n_o    : out    std_logic;
+      bus_iorqula_n_i   : in     std_logic;
       bus_y_o           : out    std_logic;
       i2c_scl_io        : inout  std_logic;
       i2c_sda_io        : inout  std_logic;
       esp_gpio0_io      : inout  std_logic;
       esp_gpio2_io      : inout  std_logic;
+      esp_rx_i          : in     std_logic;
       esp_tx_o          : out    std_logic;
       accel_io          : inout  std_logic_vector(27 downto 0)
    );
@@ -101,6 +118,7 @@ architecture rtl of shell_top_issue2 is
    signal tmds_r      : std_logic_vector(9 downto 0);
    signal tmds_g      : std_logic_vector(9 downto 0);
    signal tmds_b      : std_logic_vector(9 downto 0);
+   signal board_in    : board_in_t;
    signal board       : board_out_t;
 
 begin
@@ -123,7 +141,7 @@ begin
       i_clk_shell   => clk_shell,
       i_clk_hdmi    => clk_hdmi,
       i_locked      => locked,
-      i_btn_reset_n => btn_reset_n_i,
+      i_board       => board_in,
       o_shell_reset => shell_reset,
       o_reboot      => reboot,
       o_vga_r       => rgb_r_o,
@@ -159,7 +177,51 @@ begin
       tmds_out_n     => hdmi_n_o
    );
 
-   -- other pins
+   -- input pins
+   board_in.ram_data_i      <= ram_data_io;
+   board_in.ps2_clk_i       <= ps2_clk_io;
+   board_in.ps2_data_i      <= ps2_data_io;
+   board_in.ps2_pin6_i      <= ps2_pin6_io;
+   board_in.ps2_pin2_i      <= ps2_pin2_io;
+   board_in.sd_miso         <= sd_miso_i;
+   board_in.flash_miso      <= flash_miso_i;
+   board_in.joyp1           <= joyp1_i;
+   board_in.joyp2           <= joyp2_i;
+   board_in.joyp3           <= joyp3_i;
+   board_in.joyp4           <= joyp4_i;
+   board_in.joyp6           <= joyp6_i;
+   board_in.joyp9           <= joyp9_i;
+   board_in.ear_port        <= ear_port_i;
+   board_in.btn_divmmc_n    <= btn_divmmc_n_i;
+   board_in.btn_multiface_n <= btn_multiface_n_i;
+   board_in.btn_reset_n     <= btn_reset_n_i;
+   board_in.keyb_col        <= keyb_col_i;
+   board_in.bus_rst_n_i     <= bus_rst_n_io;
+   board_in.bus_data_i      <= bus_data_io;
+   board_in.bus_int_n_i     <= bus_int_n_io;
+   board_in.bus_int_in      <= bus_int_in_i;
+   board_in.bus_nmi_n       <= bus_nmi_n_i;
+   board_in.bus_ramcs_i     <= bus_ramcs_io;
+   board_in.bus_romcs       <= bus_romcs_i;
+   board_in.bus_wait_n      <= bus_wait_n_i;
+   board_in.bus_rd_n_i      <= bus_rd_n_io;
+   board_in.bus_busreq_n    <= bus_busreq_n_i;
+   board_in.bus_iorqula_n   <= bus_iorqula_n_i;
+   board_in.i2c_scl_i       <= i2c_scl_io;
+   board_in.i2c_sda_i       <= i2c_sda_io;
+   board_in.esp_gpio0_i     <= esp_gpio0_io;
+   board_in.esp_gpio2_i     <= esp_gpio2_io;
+   board_in.esp_rx          <= esp_rx_i;
+   board_in.accel_i         <= accel_io;
+   board_in.esp_rtr_n       <= '0';   -- not on this board
+   board_in.xadc_15p        <= '0';   -- not on this board
+   board_in.xadc_15n        <= '0';   -- not on this board
+   board_in.xadc_7p         <= '0';   -- not on this board
+   board_in.xadc_7n         <= '0';   -- not on this board
+   board_in.extras_2_i      <= '0';   -- not on this board
+   board_in.extras_3_i      <= '0';   -- not on this board
+
+   -- output and bidirectional pins
    ram_addr_o     <= board.ram_addr(18 downto 0);
    ram_data_io    <= board.ram_data_o when board.ram_data_oe = '1' else (others => 'Z');
    ram_oe_n_o     <= board.ram_oe_n;

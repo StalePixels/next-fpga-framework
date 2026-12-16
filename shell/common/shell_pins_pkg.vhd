@@ -1,9 +1,11 @@
 -- StalePixels FPGA Framework
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- The board's output and bidirectional pins, as one set for all three
--- boards. The inner shell (shell_main) drives a board_out_t; each board top
--- maps it onto its own pins, and drops what its board does not have.
+-- The board's pins, as one set for all three boards. Each board top maps
+-- its pins onto a board_in_t, which the inner shell (shell_main) reads, and
+-- maps the board_out_t that shell_main drives onto its pins. A board top
+-- drops outputs its board does not have, and gives '0' for inputs its
+-- board does not have.
 --
 -- A pin the upstream top level can release has an _o (level) and an _oe
 -- (drive enable) field; the board top drives _o when _oe is '1' and high-Z
@@ -23,6 +25,12 @@
 --                 Issue 4 and 5 only
 --   bus_p3_*      Issue 5 only
 --   bus_int_n     Issue 2: bidirectional pin. Issue 4 and 5: output pin.
+--   esp_rtr_n, xadc_*, extras_2_i, extras_3_i
+--                 Issue 4 and 5 only
+--
+-- board_in_t has every input pin and the input side of every
+-- bidirectional pin (the _i fields). The dedicated XADC analogue inputs
+-- XADC_VP and XADC_VN are not in it: only an XADC primitive can use them.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -130,6 +138,74 @@ package shell_pins_pkg is
       extras_2_oe    : std_logic;
       extras_3_o     : std_logic;
       extras_3_oe    : std_logic;
+   end record;
+
+   type board_in_t is record
+      -- SRAM
+      ram_data_i      : std_logic_vector(15 downto 0);
+
+      -- PS/2
+      ps2_clk_i       : std_logic;
+      ps2_data_i      : std_logic;
+      ps2_pin6_i      : std_logic;
+      ps2_pin2_i      : std_logic;
+
+      -- SD card, flash
+      sd_miso         : std_logic;
+      flash_miso      : std_logic;
+
+      -- joystick
+      joyp1           : std_logic;
+      joyp2           : std_logic;
+      joyp3           : std_logic;
+      joyp4           : std_logic;
+      joyp6           : std_logic;
+      joyp9           : std_logic;
+
+      -- tape
+      ear_port        : std_logic;
+
+      -- buttons
+      btn_divmmc_n    : std_logic;
+      btn_multiface_n : std_logic;
+      btn_reset_n     : std_logic;
+
+      -- matrix keyboard columns
+      keyb_col        : std_logic_vector(6 downto 0);
+
+      -- expansion bus
+      bus_rst_n_i     : std_logic;
+      bus_data_i      : std_logic_vector(7 downto 0);
+      bus_int_n_i     : std_logic;
+      bus_int_in      : std_logic;
+      bus_nmi_n       : std_logic;
+      bus_ramcs_i     : std_logic;
+      bus_romcs       : std_logic;
+      bus_wait_n      : std_logic;
+      bus_rd_n_i      : std_logic;
+      bus_busreq_n    : std_logic;
+      bus_iorqula_n   : std_logic;
+
+      -- I2C
+      i2c_scl_i       : std_logic;
+      i2c_sda_i       : std_logic;
+
+      -- ESP
+      esp_gpio0_i     : std_logic;
+      esp_gpio2_i     : std_logic;
+      esp_rx          : std_logic;
+      esp_rtr_n       : std_logic;
+
+      -- Pi accelerator GPIO
+      accel_i         : std_logic_vector(27 downto 0);
+
+      -- XADC auxiliary analogue inputs, spare pins
+      xadc_15p        : std_logic;
+      xadc_15n        : std_logic;
+      xadc_7p         : std_logic;
+      xadc_7n         : std_logic;
+      extras_2_i      : std_logic;
+      extras_3_i      : std_logic;
    end record;
 
    constant BOARD_OUT_IDLE : board_out_t := (

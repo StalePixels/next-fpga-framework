@@ -2,10 +2,17 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
 -- The board-independent part of the shell: resets, the RESET button, the
--- core, the VGA and HDMI paths, and the idle levels of the board pins the
--- shell does not use yet. VGA takes the top three bits of each of the
--- core's colour channels (RGB333). HDMI takes all 24 bits. Each board top wraps this with its clock module,
--- its ICAP reboot logic and its pins.
+-- core, the VGA, HDMI and audio paths, and the idle levels of the board
+-- pins the shell does not use yet. VGA takes the top three bits of each of
+-- the core's colour channels (RGB333). HDMI takes all 24 bits. Audio goes
+-- to HDMI and, through a delta-sigma DAC on the HDMI pixel clock, to the
+-- analogue outputs. Each board top wraps this with its clock module, its
+-- ICAP reboot logic and its pins.
+--
+-- i_board brings in every input pin. The shell reads only the RESET button
+-- so far. ISE reports each field it does not read (Xst:647) and has no way
+-- to silence one message; Vivado's report of the same (Synth 8-7129) is
+-- lowered to a note in shell/boards/vivado_build.tcl for i_board only.
 --
 -- The core is held in reset until the clock module locks, and for
 -- RESET_PULSE_MS after a short press of RESET. o_reboot rises after a long
@@ -26,7 +33,9 @@ entity shell_main is
       i_clk_shell   : in  std_logic;
       i_clk_hdmi    : in  std_logic;
       i_locked      : in  std_logic;
-      i_btn_reset_n : in  std_logic;
+
+      -- every input pin, and the input side of every bidirectional pin
+      i_board       : in  board_in_t;
 
       o_shell_reset : out std_logic;   -- on i_clk_shell
       o_reboot      : out std_logic;   -- on i_clk_shell
@@ -53,11 +62,20 @@ architecture rtl of shell_main is
    signal not_locked     : std_logic;
    signal shell_reset    : std_logic;
    signal button_reset   : std_logic;
-   signal core_reset_req : std_logic;
+   signal core_reset_req : std_logic := '1';
    signal core_reset     : std_logic;
 
    signal ce_pix         : std_logic;
    signal r, g, b        : std_logic_vector(7 downto 0);
+   signal audio_l        : std_logic_vector(15 downto 0);
+   signal audio_r        : std_logic_vector(15 downto 0);
+   signal audio_s        : std_logic;
+   signal sample_valid   : std_logic;
+   signal sample_l       : std_logic_vector(15 downto 0);
+   signal sample_r       : std_logic_vector(15 downto 0);
+   signal dac_l          : std_logic_vector(15 downto 0) := (others => '0');
+   signal dac_r          : std_logic_vector(15 downto 0) := (others => '0');
+   signal pin_l, pin_r   : std_logic;
    signal hsync, vsync   : std_logic;
    signal hblank, vblank : std_logic;
 
@@ -80,12 +98,19 @@ begin
    port map (
       i_clk        => i_clk_shell,
       i_reset      => shell_reset,
-      i_button_n   => i_btn_reset_n,
+      i_button_n   => i_board.btn_reset_n,
       o_core_reset => button_reset,
       o_reboot     => o_reboot
    );
 
-   core_reset_req <= not_locked or button_reset;
+   -- one register in the shell clock domain, so the synchroniser below
+   -- takes a register output and nothing else
+   process (i_clk_shell)
+   begin
+      if rising_edge(i_clk_shell) then
+         core_reset_req <= shell_reset or button_reset;
+      end if;
+   end process;
 
    core_reset_sync : entity work.shell_sync
    generic map (INIT => '1')
@@ -106,7 +131,10 @@ begin
       HSync  => hsync,
       VSync  => vsync,
       HBlank => hblank,
-      VBlank => vblank
+      VBlank => vblank,
+      AUDIO_L => audio_l,
+      AUDIO_R => audio_r,
+      AUDIO_S => audio_s
    );
 
    vga : entity work.shell_vga
@@ -137,11 +165,47 @@ begin
       i_hblank   => hblank,
       i_vblank   => vblank,
       i_clk_hdmi => i_clk_hdmi,
+      i_sample_valid => sample_valid,
+      i_sample_l     => sample_l,
+      i_sample_r     => sample_r,
       o_tmds_r   => o_tmds_r,
       o_tmds_g   => o_tmds_g,
       o_tmds_b   => o_tmds_b
    );
 
-   o_board <= BOARD_OUT_IDLE;
+   audio : entity work.shell_audio
+   port map (
+      i_clk      => i_clk_core(0),
+      i_audio_l  => audio_l,
+      i_audio_r  => audio_r,
+      i_audio_s  => audio_s,
+      i_clk_hdmi => i_clk_hdmi,
+      o_valid    => sample_valid,
+      o_l        => sample_l,
+      o_r        => sample_r
+   );
+
+   process (i_clk_hdmi)
+   begin
+      if rising_edge(i_clk_hdmi) then
+         if sample_valid = '1' then
+            dac_l <= sample_l;
+            dac_r <= sample_r;
+         end if;
+      end if;
+   end process;
+
+   dac_left : entity work.shell_audio_dac
+   port map (i_clk => i_clk_hdmi, i_sample => dac_l, o_pin => pin_l);
+
+   dac_right : entity work.shell_audio_dac
+   port map (i_clk => i_clk_hdmi, i_sample => dac_r, o_pin => pin_r);
+
+   process (pin_l, pin_r)
+   begin
+      o_board            <= BOARD_OUT_IDLE;
+      o_board.audioext_l <= pin_l;
+      o_board.audioext_r <= pin_r;
+   end process;
 
 end architecture;

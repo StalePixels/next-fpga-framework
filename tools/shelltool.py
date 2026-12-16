@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Preprocessing tool for StalePixels FPGA Framework cores.
 
-    shelltool.py prepare <core-dir>
+    shelltool.py prepare <core-dir> [<overlay.ini> ...]
 
-reads <core-dir>/core.ini and writes into <core-dir>/build/gen/:
+reads <core-dir>/core.ini, then each overlay in <core-dir> over it (a key in
+an overlay replaces the same key in core.ini), and writes into
+<core-dir>/build/gen/:
 
-    core_build_pkg.vhd      the core_build_pkg package (CORE_CLOCKS)
+    core_build_pkg.vhd      the core_build_pkg package: clocks and audio rate
     shell_video_pkg.vhd     HDMI timing and scaling for the core's video
+    shell_audio_pkg.vhd     audio input settings: the sample rate converter
     issueN/shell_clocks.vhd one clock module per board, from the 50 MHz input
     sources.txt             the core's HDL files, relative to <core-dir>
     clocks.txt              the clock and HDMI settings chosen for each board
@@ -39,15 +42,21 @@ MAX_ERROR = 0.001
 # frame waits for the core frame for the difference.
 MAX_HDMI_ERROR = 0.0001
 
+# HDMI audio sample rate, and the N that HDMI recommends for it
+# (128 * fs / 1000).
+HDMI_AUDIO_HZ = 48000
+HDMI_AUDIO_N_REF = 128 * HDMI_AUDIO_HZ // 1000
+HDMI_AUDIO_CTS_MAX = 2 ** 20 - 1
+
 # HDMI line buffer: lines held, and the widest visible line.
 HDMI_BUFFER_LINES = 4
 HDMI_BUFFER_WIDTH = 512
 
-# CEA-861 modes: (active, front porch, sync, back porch) for H and V.
-# Both have negative syncs.
+# CEA-861 modes: (active, front porch, sync, back porch) for H and V, and
+# the 4:3 video identification code. Both have negative syncs.
 HDMI_MODES = {
-    "480p": dict(h=(720, 16, 62, 60), v=(480, 9, 6, 30)),
-    "576p": dict(h=(720, 12, 64, 68), v=(576, 5, 5, 39)),
+    "480p": dict(h=(720, 16, 62, 60), v=(480, 9, 6, 30), vic=2),
+    "576p": dict(h=(720, 12, 64, 68), v=(576, 5, 5, 39), vic=17),
 }
 
 # A core frame rate at or above this is 60 Hz-class (480p), below it
@@ -96,14 +105,16 @@ def ini_number(path, ini, section, key, kind=float):
     return n
 
 
-def read_core(core_dir):
+def read_core(core_dir, overlays):
     path = core_dir / "core.ini"
-    if not path.is_file():
-        raise ToolError(f"{path}: not found")
+    paths = [path] + [core_dir / o for o in overlays]
+    for p in paths:
+        if not p.is_file():
+            raise ToolError(f"{p}: not found")
     ini = configparser.ConfigParser()
     ini.optionxform = str
-    ini.read(path)
-    for section in ("core", "clocks", "video", "sources"):
+    ini.read(paths)
+    for section in ("core", "clocks", "video", "audio", "sources"):
         if section not in ini:
             raise ToolError(f"{path}: no [{section}] section")
     clocks = []
@@ -117,13 +128,40 @@ def read_core(core_dir):
         video[key] = ini_number(path, ini, "video", key, int)
     if video["h_visible"] > video["h_total"] or video["v_visible"] > video["v_total"]:
         raise ToolError(f"{path}: [video] visible size is larger than the total")
+    audio = dict(rate=ini_number(path, ini, "audio", "sample_rate", int))
+    converter = ini["audio"].get("converter", "no").strip().lower()
+    if converter not in ("yes", "no"):
+        raise ToolError(f"{path}: [audio] converter must be yes or no")
+    audio["converter"] = converter == "yes"
+    if audio["converter"]:
+        period = clocks[0][1] / audio["rate"]
+        if abs(period - round(period)) > 1e-9:
+            raise ToolError(f"{path}: [audio] sample_rate must divide the first "
+                            f"clock by a whole number")
+        audio["period"] = round(period)
+    elif audio["rate"] != HDMI_AUDIO_HZ:
+        raise ToolError(f"{path}: [audio] without the converter, the core gives "
+                        f"{HDMI_AUDIO_HZ} Hz samples: set sample_rate = "
+                        f"{HDMI_AUDIO_HZ} or converter = yes")
     files = ini["sources"].get("files", "").split()
     if not files:
         raise ToolError(f"{path}: [sources] lists no files")
     for f in files:
         if not (core_dir / f).is_file():
             raise ToolError(f"{path}: source file {f} not found")
-    return clocks, video, files
+    return clocks, video, audio, files
+
+
+def solve_audio_ncts(pix_hz):
+    """HDMI audio clock regeneration values for a pixel clock: the
+    recommended N for 48 kHz and the whole CTS nearest f_pix * N / (128 * fs).
+    Audio samples go out at f_pix * N / (128 * CTS), the rate the display
+    rebuilds from them."""
+    n = HDMI_AUDIO_N_REF
+    cts = round(pix_hz * n / (128 * HDMI_AUDIO_HZ))
+    if not 1 <= cts <= HDMI_AUDIO_CTS_MAX:
+        raise ToolError(f"HDMI audio CTS {cts} is out of range")
+    return dict(n=n, cts=cts, fs=pix_hz * n / (128 * cts))
 
 
 def plan_video(video, clk0_hz):
@@ -168,6 +206,7 @@ def plan_video(video, clk0_hz):
                             f"buffer is too short for this video timing")
     step = math.gcd(width, h[0])
     return dict(mode=mode, h=h, v=v, h_total=h_total, v_total=v_total,
+                vic=HDMI_MODES[mode]["vic"],
                 ce_period=round(ce_period), x_step=width // step, x_wrap=h[0] // step,
                 frame_hz=frame_hz, target_hz=h_total * v_total * frame_hz,
                 width=width, lines=lines, scale=scale, offset=offset,
@@ -292,6 +331,7 @@ def plan_board(name, board, clocks, vplan):
     if hdmi["err"] > MAX_HDMI_ERROR:
         raise ToolError(f"{name}: the HDMI pixel clock is {hdmi['err']:.4%} fast, "
                         f"over the {MAX_HDMI_ERROR:.2%} limit")
+    hdmi.update(solve_audio_ncts(hdmi["pix"]))
     hdmi["feed_out"] = len(outs)
     hdmi["feed_hz"] = vco / hdmi["feed_div"]
     outs = outs + [(hdmi["feed_div"], hdmi["feed_hz"], 0.0)]
@@ -405,6 +445,10 @@ use ieee.std_logic_1164.all;
 
 package shell_clocks_pkg is
    constant SHELL_CLOCK_HZ : positive := {shell_hz};
+   -- HDMI audio clock regeneration: audio samples go out at
+   -- f_hdmi * N / (128 * CTS) = {hdmi['fs']:.4f} Hz
+   constant HDMI_AUDIO_N   : positive := {hdmi['n']};
+   constant HDMI_AUDIO_CTS : positive := {hdmi['cts']};
 end package;
 
 library ieee;
@@ -619,9 +663,12 @@ begin
     return "\n".join(lines)
 
 
-def vhdl_pkg(clocks, src):
+def vhdl_pkg(clocks, audio, src):
     names = "\n".join(f"--   clk({i}) {n}: {hz / 1e6:g} MHz requested"
                       for i, (n, hz) in enumerate(clocks))
+    rates = ", ".join(f"{i} => {hz}" for i, (n, hz) in enumerate(clocks))
+    if len(clocks) == 1:
+        rates = f"others => {clocks[0][1]}"
     return f"""{HEADER.format(src=src)}
 library ieee;
 use ieee.std_logic_1164.all;
@@ -630,6 +677,25 @@ use ieee.std_logic_1164.all;
 {names}
 package core_build_pkg is
    constant CORE_CLOCKS : positive := {len(clocks)};
+   type core_clock_hz_t is array (0 to CORE_CLOCKS - 1) of positive;
+   -- the requested rate of each clk bit, in Hz
+   constant CORE_CLOCK_HZ : core_clock_hz_t := ({rates});
+   -- the rate at which the core gives AUDIO_L and AUDIO_R samples, in Hz
+   constant AUDIO_SAMPLE_RATE : positive := {audio['rate']};
+end package;
+"""
+
+
+def vhdl_audio_pkg(audio, src):
+    conv = "true" if audio["converter"] else "false"
+    period = audio.get("period", 1)
+    return f"""{HEADER.format(src=src)}
+package shell_audio_pkg is
+   -- true: the shell's sample rate converter takes the core's samples at
+   -- AUDIO_SAMPLE_RATE. false: the core gives 48 kHz samples itself.
+   constant AUDIO_CONVERTER   : boolean  := {conv};
+   -- clk(0) clocks per core sample, used by the converter
+   constant AUDIO_CORE_PERIOD : positive := {period};
 end package;
 """
 
@@ -662,24 +728,29 @@ package shell_video_pkg is
    constant HDMI_SRC_LINES    : natural := {vp['lines']};
    constant HDMI_V_SCALE      : natural := {vp['scale']};
    constant HDMI_V_OFFSET     : natural := {vp['offset']};
+   -- CEA-861 video identification code, sent in the AVI InfoFrame
+   constant HDMI_VIC          : positive := {vp['vic']};
 end package;
 """
 
 
-def prepare(core_dir):
-    clocks, video, files = read_core(core_dir)
+def prepare(core_dir, overlays):
+    clocks, video, audio, files = read_core(core_dir, overlays)
     vplan = plan_video(video, clocks[0][1])
     gen = core_dir / "build" / "gen"
     gen.mkdir(parents=True, exist_ok=True)
-    src = "core.ini"
-    (gen / "core_build_pkg.vhd").write_text(vhdl_pkg(clocks, src))
+    src = " + ".join(["core.ini"] + overlays)
+    (gen / "core_build_pkg.vhd").write_text(vhdl_pkg(clocks, audio, src))
     (gen / "shell_video_pkg.vhd").write_text(vhdl_video_pkg(vplan, src))
+    (gen / "shell_audio_pkg.vhd").write_text(vhdl_audio_pkg(audio, src))
     (gen / "sources.txt").write_text("".join(f + "\n" for f in files))
     frame_pixels = vplan["h_total"] * vplan["v_total"]
     report = [f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "
               f"{vplan['width']} x {vplan['lines']} shown {vplan['scale']}x from line "
               f"{vplan['offset']}, wait line {vplan['wait_line']}, "
-              f"pixel clock for an exact frame {vplan['target_hz'] / 1e6:.6f} MHz"]
+              f"pixel clock for an exact frame {vplan['target_hz'] / 1e6:.6f} MHz",
+              f"audio: core samples at {audio['rate']} Hz, converter "
+              f"{'on' if audio['converter'] else 'off'}"]
     for name, board in BOARDS.items():
         plan = plan_board(name, board, clocks, vplan)
         hdmi = plan["hdmi"]
@@ -703,6 +774,8 @@ def prepare(core_dir):
         report.append(f"  hdmi pixel {hdmi['pix'] / 1e6:.6f} MHz, "
                       f"{hdmi['err'] * 1e6:.1f} ppm fast: {refresh:.6f} Hz free-running, "
                       f"waits {hdmi['err'] * frame_pixels:.1f} pixels per frame")
+        report.append(f"  hdmi audio N {hdmi['n']} CTS {hdmi['cts']}: "
+                      f"{hdmi['fs']:.4f} Hz")
         (gen / name).mkdir(exist_ok=True)
         (gen / name / "shell_clocks.vhd").write_text(
             vhdl_clocks(name, board, plan, len(clocks), src))
@@ -716,10 +789,12 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare", help="write the generated build files for a core")
     p.add_argument("core_dir", type=pathlib.Path)
+    p.add_argument("overlays", nargs="*", metavar="overlay.ini",
+                   help="build description files in core_dir read over core.ini")
     args = ap.parse_args()
     try:
         if args.cmd == "prepare":
-            prepare(args.core_dir.resolve())
+            prepare(args.core_dir.resolve(), args.overlays)
     except ToolError as e:
         sys.exit(f"shelltool: {e}")
 

@@ -25,10 +25,15 @@
 --
 -- Every colour in the picture is RGB333. Each 8-bit channel is its three
 -- bits repeated: c2 c1 c0 c2 c1 c0 c2 c1.
+--
+-- Sound: a sine tone on each channel, 440 Hz on the left and 880 Hz on the
+-- right, at half full scale, signed. A new sample every
+-- CORE_CLOCK_HZ(0) / AUDIO_SAMPLE_RATE clocks (core.ini [audio]).
 
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use ieee.math_real.all;
 
 use work.core_build_pkg.all;
 
@@ -44,7 +49,11 @@ entity core_top is
       HSync  : out std_logic;
       VSync  : out std_logic;
       HBlank : out std_logic;
-      VBlank : out std_logic
+      VBlank : out std_logic;
+
+      AUDIO_L : out std_logic_vector(15 downto 0);
+      AUDIO_R : out std_logic_vector(15 downto 0);
+      AUDIO_S : out std_logic
    );
 end entity;
 
@@ -71,6 +80,35 @@ architecture rtl of core_top is
    signal block_x   : natural range 0 to BLOCK_LAST := 0;
 
    signal r3, g3, b3 : std_logic_vector(2 downto 0) := (others => '0');
+
+   -- sound: phase accumulators of 20 bits, the top 8 bits index the table
+   constant SAMPLE_CLOCKS : positive := CORE_CLOCK_HZ(0) / AUDIO_SAMPLE_RATE;
+   constant STEP_L : natural := 440 * 2 ** 20 / AUDIO_SAMPLE_RATE;
+   constant STEP_R : natural := 880 * 2 ** 20 / AUDIO_SAMPLE_RATE;
+
+   type sine_t is array (0 to 255) of signed(15 downto 0);
+
+   function sine_table return sine_t is
+      variable t : sine_t;
+   begin
+      for i in 0 to 255 loop
+         t(i) := to_signed(integer(round(16383.0 * sin(MATH_2_PI * real(i) / 256.0))), 16);
+      end loop;
+      return t;
+   end function;
+
+   constant SINE : sine_t := sine_table;
+
+   signal sample_count : natural range 0 to SAMPLE_CLOCKS - 1 := 0;
+   signal phase_l      : unsigned(19 downto 0) := (others => '0');
+   signal phase_r      : unsigned(19 downto 0) := (others => '0');
+   signal sound_l      : signed(15 downto 0) := (others => '0');
+   signal sound_r      : signed(15 downto 0) := (others => '0');
+
+   -- the table is small: logic, not block RAM
+   attribute rom_style : string;
+   attribute rom_style of sound_l : signal is "distributed";
+   attribute rom_style of sound_r : signal is "distributed";
 
 begin
 
@@ -167,6 +205,27 @@ begin
          end if;
       end if;
    end process;
+
+   -- sound: at each sample, step both phases and look both up
+
+   process (clk_sys)
+   begin
+      if rising_edge(clk_sys) then
+         if sample_count = SAMPLE_CLOCKS - 1 then
+            sample_count <= 0;
+            phase_l      <= phase_l + STEP_L;
+            phase_r      <= phase_r + STEP_R;
+            sound_l      <= SINE(to_integer(phase_l(19 downto 12)));
+            sound_r      <= SINE(to_integer(phase_r(19 downto 12)));
+         else
+            sample_count <= sample_count + 1;
+         end if;
+      end if;
+   end process;
+
+   AUDIO_L <= std_logic_vector(sound_l);
+   AUDIO_R <= std_logic_vector(sound_r);
+   AUDIO_S <= '1';
 
    R <= r3 & r3 & r3(2 downto 1);
    G <= g3 & g3 & g3(2 downto 1);
