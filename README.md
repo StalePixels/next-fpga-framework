@@ -2,7 +2,7 @@
 
 StalePixels FPGA Framework: a common starting project for cores on the ZX Spectrum Next boards.
 
-The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. Kitchen Sink is the test core that uses every part of the shell.
+The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. Kitchen Sink is the test core that uses every part of the shell, and the template to start a new core from.
 
 | Board | FPGA | Toolchain | Bitstream |
 |---|---|---|---|
@@ -14,6 +14,7 @@ The shell wraps each board so a core never sees a pin. A core gives the shell Mi
 
 ```
 LICENSE                 GPL-3
+VERSION                 the shell's version
 shell/
   common/               board-independent shell logic
     shell_main.vhd        resets, RESET button, the core, VGA, HDMI, audio, idle pins
@@ -47,6 +48,8 @@ shell/
 tools/
   shelltool.py          the preprocessing tool
   serv_ise.py           writes shell/serv_ise/
+  regress.py            the regression build: all three boards and a table of results
+  release.py            writes the release archive
 firmware/               the microcontroller program in C, its font, and its build script
 cores/
   kitchensink/
@@ -58,6 +61,27 @@ cores/
 ```
 
 A build writes everything into the core's `build/` directory, which git ignores.
+
+## What a core gets
+
+A core is one `core_top` entity with MiSTer-style signals, a `core.ini` build description, and its HDL files. From those the shell gives it, on each board:
+
+- its clocks, from the 50 MHz board clock (The preprocessing tool);
+- VGA, with the scan doubler, and frame-locked HDMI with audio (Video, Audio);
+- the analogue audio outputs (Audio);
+- two pads and the matrix and PS/2 keyboards, through the views it asks for (Input);
+- the Next's machine settings (Machine settings);
+- the HUD menu, game files loaded through the download port, and DIP switches (HUD, Game files, DIP switches);
+- RESET, and the reboot to the Next (RESET).
+
+## Starting a new core
+
+1. Copy `cores/kitchensink/` to a new folder under `cores/`, and delete its `tests/` folder.
+2. In `core.ini`, set `[core]`: the name, version and SD card folder (`dir`), the information keys for `core.cfg`, and `games = yes` if the core loads game files. Set `[clocks]`, `[video]`, `[audio]` and `[input]` for the core, and list its HDL files in `[sources]`.
+3. Replace `rtl/kitchensink.vhd` with the core's own `core_top`, with the ports in The core interface. A port the core does not use stays in the entity and is left unread, or driven to 0.
+4. Prepare and build as in Building a core, with the new folder in place of `cores/kitchensink`.
+
+The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg` and `shell.cfg`. Game files come from `shelltool.py ncr`.
 
 ## Building a core
 
@@ -77,7 +101,7 @@ vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchens
 
 To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio. The build scripts then build that variant into the same places.
 
-The bitstreams land in `cores/kitchensink/build/out/`, beside the `shell.cfg` that the tool writes there. The folder's contents go in the core's folder on the SD card, `/machines/<dir>/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
+The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg` and `shell.cfg` that the tool writes there. The folder's contents go in the core's folder on the SD card, `/machines/<dir>/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
 
 ## The preprocessing tool
 
@@ -92,7 +116,10 @@ The bitstreams land in `cores/kitchensink/build/out/`, beside the `shell.cfg` th
 - `sources.txt`: the core's HDL files, for the build scripts.
 - `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, and the HDMI audio N and CTS.
 
-It also writes `<core-dir>/build/out/shell.cfg`, the shell's config file for the core's folder on the SD card (see HUD).
+It also writes into `<core-dir>/build/out/`:
+
+- `shell.cfg`, the shell's config file for the core's folder on the SD card (see HUD);
+- `core.cfg`, the Next firmware's file: `name=` and the information keys `maker=`, `year=`, `copyright=`, `licence=` and `author=` from `[core]`, each only when set.
 
 Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error.
 
@@ -135,7 +162,7 @@ files =
     rtl/kitchensink.vhd
 ```
 
-`[core]` gives the core's name and version, which the HUD shows, and `dir`, the core's folder on the SD card, `/machines/<dir>/`. `dir` is 1 to 8 letters, digits, `_` or `-`, because the microcontroller finds the folder by its FAT short name. The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`. `games = yes` puts the game list in the HUD menu; without it there is none.
+`[core]` gives the core's name and version, which the HUD shows, the information keys for `core.cfg`, and `dir`, the core's folder on the SD card, `/machines/<dir>/`. `dir` is 1 to 8 letters, digits, `_` or `-`, because the microcontroller finds the folder by its FAT short name. The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`. `games = yes` puts the game list in the HUD menu; without it there is none.
 
 `[clocks]` lists rates in MHz. Each becomes one bit of the core's `clk` port, in the order listed. The video signals run on the first clock.
 
@@ -364,7 +391,7 @@ The shell applies the settings by sending the DIP switch bytes through the downl
 
 A game's settings file is in the core's folder, with the game file's short name and the extension `DIP`: `KSTEST1.NCR` has `KSTEST1.DIP`. It holds the DIP switch bytes. When a game loads, the shell sends the bytes from its settings file, or the game's defaults when there is no settings file of the right size. Save creates the file the first time and writes it after that. The `.ncr` is never written. Deleting the settings file returns the game to its defaults.
 
-To create the file, the microcontroller takes a free entry in the folder's directory and the first free cluster from the FSInfo hint on, and marks it in every FAT copy. It does not update the FSInfo free cluster count. A folder whose directory has no free entry cannot take a new settings file: Save then shows `Save error`.
+To create the file, the microcontroller takes a free entry in the folder's directory and the first free cluster from the FSInfo hint on, and marks it in every FAT copy. It then sets the FSInfo free cluster count to 0xFFFFFFFF, FAT32's value for unknown, and moves the hint past that cluster. A folder whose directory has no free entry cannot take a new settings file: Save then shows `Save error`.
 
 ## Board pins
 
@@ -404,6 +431,14 @@ Kitchen Sink builds with all three keyboard views and `nmi = core`. Its folder o
 Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, except with index 254, whose bytes 0 to 7 are its DIP switch bytes. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what lines `LD` and `DIP` show after each one: two that load, with test DIP switches, and one with a changed byte, which shows `CRC error`.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
+
+## Regression build
+
+`python3 tools/regress.py cores/kitchensink` prepares Kitchen Sink, builds it for all three boards, and writes a table of each board's LUTs, registers, block RAM and worst setup and hold slack to `cores/kitchensink/build/regression.txt`, to compare one shell version against another. It runs ISE's `xtclsh` and Vivado: `NFW_ISE` and `NFW_VIVADO`, when set, are commands that run the rest of the command line in each tool's environment. `--report` writes the table from the last builds only.
+
+## Release
+
+`python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller program, the tools, and Kitchen Sink. The shell's version is in `VERSION`, and the HUD's About shows it.
 
 ## Upstream files
 

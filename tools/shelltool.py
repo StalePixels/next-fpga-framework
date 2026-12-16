@@ -21,8 +21,8 @@ an overlay replaces the same key in core.ini), and writes into
     sources.txt             the core's HDL files, relative to <core-dir>
     clocks.txt              the clock and HDMI settings chosen for each board
 
-and <core-dir>/build/out/shell.cfg, the shell's config file for the core's
-folder on the SD card.
+and into <core-dir>/build/out/ shell.cfg, the shell's config file for the
+core's folder on the SD card, and core.cfg, the Next firmware's file for it.
 
 ncr reads a game description and writes the game file the shell's game list
 loads:
@@ -92,6 +92,10 @@ SHELL_CFG_VERSION = 1
 CFG_CORE_NAME = 1      # the core's name, tile codes
 CFG_CORE_VERSION = 2   # the core's version, tile codes
 CFG_GAMES = 3          # the HUD has the game list; no data
+
+# core.cfg: the information keys the Next firmware's core screen shows, from
+# [core] keys of the same names
+CORE_CFG_KEYS = ("maker", "year", "copyright", "licence", "author")
 
 # Game files (.ncr): the header, then the ROM data.
 #   0  "SPNC"
@@ -254,6 +258,10 @@ def read_core(core_dir, overlays):
                         f"the SD card folder /machines/<dir>/ is found by its short name")
     for key in ("name", "version"):
         core[key + "_tiles"] = tile_codes(f"{path}: [core] {key}", core[key])
+    for key in CORE_CFG_KEYS:
+        core[key] = ini["core"].get(key, "").strip()
+        if "\n" in core[key]:
+            raise ToolError(f"{path}: [core] {key} must be one line")
     games = ini["core"].get("games", "no").strip().lower()
     if games not in ("yes", "no"):
         raise ToolError(f"{path}: [core] games must be yes or no")
@@ -291,6 +299,12 @@ def shell_cfg(core):
         data += bytes([CFG_GAMES, 0])
     data += bytes([0])
     return bytes(data)
+
+
+def core_cfg(core):
+    lines = [f"name={core['name']}"]
+    lines += [f"{key}={core[key]}" for key in CORE_CFG_KEYS if core[key]]
+    return "".join(line + "\n" for line in lines)
 
 
 def ncr_build(name_tiles, loads, dips=()):
@@ -1140,6 +1154,7 @@ def prepare(core_dir, overlays):
     out = core_dir / "build" / "out"
     out.mkdir(parents=True, exist_ok=True)
     (out / "shell.cfg").write_bytes(shell_cfg(core))
+    (out / "core.cfg").write_text(core_cfg(core))
     frame_pixels = vplan["h_total"] * vplan["v_total"]
     report = [f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "
               f"{vplan['width']} x {vplan['lines']} shown {vplan['scale']}x from line "

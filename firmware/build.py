@@ -2,7 +2,8 @@
 # StalePixels FPGA Framework: microcontroller program build
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds the microcontroller program and writes it as the initial contents
-of the microcontroller's RAM, shell/common/shell_mcu_program_pkg.vhd.
+of the microcontroller's RAM, shell/common/shell_mcu_program_pkg.vhd. The
+shell's version, shown in the HUD's About, comes from VERSION.
 
     build.py
 
@@ -20,6 +21,7 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE.parent / "shell" / "common" / "shell_mcu_program_pkg.vhd"
+VERSION = HERE.parent / "VERSION"
 SOURCES = ["start.S", "main.c", "hud.c", "font.c"]
 RAM_BYTES = 16384
 FLAGS = ["--target=riscv32-unknown-elf", "-march=rv32i", "-mabi=ilp32", "-Os",
@@ -37,10 +39,12 @@ def main():
     clang = tool("CLANG", "clang")
     lld = tool("LLD", "ld.lld")
     objcopy = tool("OBJCOPY", "llvm-objcopy")
+    version = VERSION.read_text().strip()
     with tempfile.TemporaryDirectory() as tmp:
         elf = pathlib.Path(tmp) / "program.elf"
         image = pathlib.Path(tmp) / "program.bin"
-        subprocess.run([clang, *FLAGS, f"--ld-path={lld}", "-T", str(HERE / "link.ld"),
+        subprocess.run([clang, *FLAGS, f'-DSHELL_VERSION="{version}"',
+                        f"--ld-path={lld}", "-T", str(HERE / "link.ld"),
                         "-o", str(elf), *[str(HERE / s) for s in SOURCES]], check=True)
         subprocess.run([objcopy, "-O", "binary", str(elf), str(image)], check=True)
         data = image.read_bytes()

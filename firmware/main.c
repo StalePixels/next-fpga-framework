@@ -427,13 +427,19 @@ int dip_read(uint32_t folder, const struct game *g, uint8_t *bytes, uint32_t n)
 static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
 
+static int fsinfo_valid(void)
+{
+    return le32(buf) == 0x41615252u && le32(buf + 484) == 0x61417272u;
+}
+
 /* takes the first free cluster from the FSInfo hint on, and marks it as a
- * one-cluster file in every FAT copy; returns 0 when there is none */
+ * one-cluster file in every FAT copy. FSInfo then gets the free cluster
+ * count 0xFFFFFFFF (unknown) and the hint moves past the cluster. Returns 0
+ * when there is no free cluster. */
 static uint32_t fat_alloc(void)
 {
     uint32_t c = 2, last = fat_size * 128, f, sec;
-    if (read_sector(fsinfo_lba) && le32(buf) == 0x41615252u && le32(buf + 484) == 0x61417272u &&
-        le32(buf + 492) >= 2 && le32(buf + 492) < last)
+    if (read_sector(fsinfo_lba) && fsinfo_valid() && le32(buf + 492) >= 2 && le32(buf + 492) < last)
         c = le32(buf + 492);
     for (sec = 0xffffffffu; c < last; c++) {
         if (c >> 7 != sec) {
@@ -446,6 +452,12 @@ static uint32_t fat_alloc(void)
             for (f = 0; f < fat_count; f++)
                 if (!write_sector(fat_lba + f * fat_size + sec))
                     return 0;
+            if (read_sector(fsinfo_lba) && fsinfo_valid()) {
+                put32(buf + 488, 0xffffffffu);
+                put32(buf + 492, c + 1);
+                if (!write_sector(fsinfo_lba))
+                    return 0;
+            }
             return c;
         }
     }

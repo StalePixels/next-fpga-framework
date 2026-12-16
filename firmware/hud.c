@@ -24,7 +24,8 @@
 
 #include "mcu.h"
 
-#define SHELL_VERSION "0.1.0"
+/* SHELL_VERSION, the shell's version as a string, comes from VERSION
+ * through firmware/build.py */
 
 /* shell.cfg records, after the magic "SPSH" and the format version */
 #define CFG_CORE_NAME    1
