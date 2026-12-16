@@ -42,6 +42,7 @@ set shell_files [list \
    $shell_dir/upstream/serv/serv_mem_if.v \
    $shell_dir/common/shell_mcu_program_pkg.vhd \
    $shell_dir/common/shell_mcu.vhd \
+   $shell_dir/common/shell_ioctl.vhd \
    $shell_dir/common/shell_main.vhd \
 ]
 

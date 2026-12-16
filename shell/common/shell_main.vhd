@@ -21,7 +21,9 @@
 -- core's picture before the VGA and HDMI paths. While the HUD is open the
 -- core gets no pad or keyboard input. The menu reads the arrow keys, Enter,
 -- Space and DRIVE, and both pads. The menu's Reset core and Exit to Next
--- act as a short press and a long hold of RESET.
+-- act as a short press and a long hold of RESET. The menu's game list loads
+-- a game file through the download port (shell_ioctl), with the core held
+-- in reset.
 --
 -- Input: both pad ports into joystick_0 and joystick_1 (the upstream
 -- md6_joystick_connector_x2), and the matrix and PS/2 keyboards into the
@@ -161,6 +163,21 @@ architecture rtl of shell_main is
    signal mix_g          : std_logic_vector(7 downto 0);
    signal mix_b          : std_logic_vector(7 downto 0);
 
+   -- download port
+   signal dl_on          : std_logic;
+   signal dl_index       : std_logic_vector(7 downto 0);
+   signal dl_addr        : std_logic_vector(26 downto 0);
+   signal dl_data        : std_logic_vector(7 downto 0);
+   signal dl_req         : std_logic;
+   signal dl_ack_core    : std_logic;
+   signal dl_ack         : std_logic;   -- on i_clk_shell
+   signal ioctl_download : std_logic;
+   signal ioctl_index    : std_logic_vector(7 downto 0);
+   signal ioctl_addr     : std_logic_vector(26 downto 0);
+   signal ioctl_dout     : std_logic_vector(7 downto 0);
+   signal ioctl_wr       : std_logic;
+   signal ioctl_wait     : std_logic;
+
 begin
 
    not_locked <= not i_locked;
@@ -225,8 +242,34 @@ begin
       keyb_row   => keyb_row,
       keyb_col   => keyb_col,
       nmi_press  => nmi_press,
-      settings   => settings
+      settings   => settings,
+      ioctl_download => ioctl_download,
+      ioctl_index    => ioctl_index,
+      ioctl_addr     => ioctl_addr,
+      ioctl_dout     => ioctl_dout,
+      ioctl_wr       => ioctl_wr,
+      ioctl_wait     => ioctl_wait
    );
+
+   ioctl : entity work.shell_ioctl
+   port map (
+      i_clk          => i_clk_core(0),
+      i_on           => dl_on,
+      i_index        => dl_index,
+      i_addr         => dl_addr,
+      i_data         => dl_data,
+      i_req          => dl_req,
+      o_ack          => dl_ack_core,
+      ioctl_download => ioctl_download,
+      ioctl_index    => ioctl_index,
+      ioctl_addr     => ioctl_addr,
+      ioctl_dout     => ioctl_dout,
+      ioctl_wr       => ioctl_wr,
+      ioctl_wait     => ioctl_wait
+   );
+
+   dl_ack_sync : entity work.shell_sync
+   port map (i_clk => i_clk_shell, i_level => dl_ack_core, o_level => dl_ack);
 
    ------------------------------------------------------------------
    -- microcontroller: the Next's machine settings from the SD card, and
@@ -247,7 +290,13 @@ begin
       o_control  => mcu_control,
       o_hud_we   => hud_we,
       o_hud_addr => hud_addr,
-      o_hud_data => hud_data
+      o_hud_data => hud_data,
+      o_dl_on    => dl_on,
+      o_dl_index => dl_index,
+      o_dl_addr  => dl_addr,
+      o_dl_data  => dl_data,
+      o_dl_req   => dl_req,
+      i_dl_ack   => dl_ack
    );
 
    -- each bit is a level that changes once, after the settings are read

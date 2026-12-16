@@ -16,7 +16,9 @@
 --                 green, magenta, red, blue, black
 --   rows  64-79   a white block 8 pixels wide on black. After reset it
 --                 starts at the left edge and moves one pixel per frame
---                 until it reaches the right edge, where it stops.
+--                 until it reaches the right edge, where it stops. Reset
+--                 restarts only the block: the picture's timing runs on, so
+--                 the HUD shows while the shell holds the core in reset.
 --   rows  80-175  the input panel, 12 lines of 40 characters (below)
 --   rows 176-239  four ramps, 16 rows each: red, green, blue, grey. Each has
 --                 eight steps of 40 pixels, step n with n in the top three
@@ -36,6 +38,14 @@
 --               SD card found (SD), FAT32 found (FAT), and the Next's
 --               scandoubler (DBL), 50_60hz (60HZ) and hdmisound (SND),
 --               each 0 or 1
+--   line 11     the download port: the last ioctl_index (I), the bytes
+--               received since reset (N) and their sum (S), then the sum
+--               of the whole 2 KB load RAM (R) and its first six bytes, all
+--               in hex. R and the bytes are read back from the RAM after
+--               each download.
+--
+-- Download port: a byte with ioctl_addr below 2048 goes into the 2 KB load
+-- RAM, whatever ioctl_index is. ioctl_wait stays low.
 --
 -- Every colour in the picture is RGB333. Each 8-bit channel is its three
 -- bits repeated: c2 c1 c0 c2 c1 c0 c2 c1.
@@ -76,7 +86,14 @@ entity core_top is
       keyb_row   : out std_logic_vector(7 downto 0);   -- matrix view: low = row selected
       keyb_col   : in  std_logic_vector(6 downto 0);   -- low = key down in a selected row
       nmi_press  : in  std_logic;
-      settings   : in  std_logic_vector(4 downto 0)    -- scandoubler, 50_60hz, hdmisound, SD, FAT32
+      settings   : in  std_logic_vector(4 downto 0);   -- scandoubler, 50_60hz, hdmisound, SD, FAT32
+
+      ioctl_download : in  std_logic;
+      ioctl_index    : in  std_logic_vector(7 downto 0);
+      ioctl_addr     : in  std_logic_vector(26 downto 0);
+      ioctl_dout     : in  std_logic_vector(7 downto 0);
+      ioctl_wr       : in  std_logic;
+      ioctl_wait     : out std_logic
    );
 end entity;
 
@@ -152,7 +169,7 @@ architecture rtl of core_top is
    constant JOY_LABEL  : string(1 to 12) := "RLDUBCASYZXM";
    constant NMI_TEXT   : string(1 to 12) := "NMI PRESSES ";
    constant SET_TEXT   : string(1 to 24) := "SD0 FAT0 DBL0 60HZ0 SND0";
-   constant HELP_TEXT  : string(1 to 34) := "LEFT MATRIX VIEW, RIGHT KEY EVENTS";
+   constant LOAD_TEXT  : string(1 to 25) := "LD I00 N0000 S0000 R0000 ";
 
    type events_t is array (0 to 7) of std_logic_vector(9 downto 0);   -- down, key
 
@@ -163,6 +180,24 @@ architecture rtl of core_top is
    signal event_count : natural range 0 to 8 := 0;   -- how many events have arrived, up to 8
    signal nmi_d      : std_logic := '0';
    signal nmi_count  : unsigned(7 downto 0) := (others => '0');
+
+   -- download port target
+   type load_ram_t is array (0 to 2047) of std_logic_vector(7 downto 0);
+   type bytes_t is array (0 to 5) of std_logic_vector(7 downto 0);
+   signal load_ram   : load_ram_t := (others => (others => '0'));
+   signal reset_d    : std_logic := '0';
+   signal dl_d       : std_logic := '0';
+   signal ld_index   : std_logic_vector(7 downto 0) := (others => '0');
+   signal rx_count   : unsigned(15 downto 0) := (others => '0');
+   signal rx_sum     : unsigned(15 downto 0) := (others => '0');
+   signal scan       : std_logic := '0';
+   signal scan_addr  : natural range 0 to 2047 := 0;
+   signal scan_valid : std_logic := '0';
+   signal scan_last  : natural range 0 to 2047 := 0;
+   signal scan_data  : std_logic_vector(7 downto 0) := (others => '0');
+   signal scan_acc   : unsigned(15 downto 0) := (others => '0');
+   signal ram_sum    : unsigned(15 downto 0) := (others => '0');
+   signal ram_first  : bytes_t := (others => (others => '0'));
 
    signal char_index : natural range 0 to FONT_LAST - FONT_FIRST := 0;
    signal char_hl    : std_logic := '0';
@@ -203,15 +238,14 @@ begin
    begin
       if rising_edge(clk_sys) then
          if reset = '1' then
-            hcount  <= 0;
-            vcount  <= 0;
             block_x <= 0;
-         elsif ce = '1' then
+         end if;
+         if ce = '1' then
             if hcount = H_TOTAL - 1 then
                hcount <= 0;
                if vcount = V_TOTAL - 1 then
                   vcount <= 0;
-                  if block_x /= BLOCK_LAST then
+                  if block_x /= BLOCK_LAST and reset = '0' then
                      block_x <= block_x + 1;
                   end if;
                else
@@ -344,8 +378,26 @@ begin
                   end case;
                end if;
             elsif tr - PANEL_TOP / 8 = 11 then
-               if tc < 34 then
-                  code := character'pos(HELP_TEXT(tc + 1));
+               if tc < 25 then
+                  code := character'pos(LOAD_TEXT(tc + 1));
+                  case tc is
+                     when 4  => code := hex(ld_index(7 downto 4));
+                     when 5  => code := hex(ld_index(3 downto 0));
+                     when 8 to 11 =>
+                        code := hex(std_logic_vector(shift_right(rx_count, (11 - tc) * 4)(3 downto 0)));
+                     when 14 to 17 =>
+                        code := hex(std_logic_vector(shift_right(rx_sum, (17 - tc) * 4)(3 downto 0)));
+                     when 20 to 23 =>
+                        code := hex(std_logic_vector(shift_right(ram_sum, (23 - tc) * 4)(3 downto 0)));
+                     when others => null;
+                  end case;
+               elsif tc < 37 then
+                  pos := tc - 25;   -- byte pos / 2, high digit first
+                  if pos mod 2 = 0 then
+                     code := hex(ram_first(pos / 2)(7 downto 4));
+                  else
+                     code := hex(ram_first(pos / 2)(3 downto 0));
+                  end if;
                end if;
             end if;
             char_index <= code - FONT_FIRST;
@@ -353,6 +405,65 @@ begin
          elsif ce_div = 2 then
             font_row <= FONT(char_index * 8 + vcount mod 8);   -- PANEL_TOP is a multiple of 8
             font_hl  <= char_hl;
+         end if;
+      end if;
+   end process;
+
+   -- download port: bytes into the load RAM, counted and summed; after
+   -- each download, the whole RAM read back and summed
+
+   ioctl_wait <= '0';
+
+   process (clk_sys)
+   begin
+      if rising_edge(clk_sys) then
+         if ioctl_wr = '1' and unsigned(ioctl_addr(26 downto 11)) = 0 then
+            load_ram(to_integer(unsigned(ioctl_addr(10 downto 0)))) <= ioctl_dout;
+         end if;
+         scan_data <= load_ram(scan_addr);
+      end if;
+   end process;
+
+   process (clk_sys)
+   begin
+      if rising_edge(clk_sys) then
+         reset_d <= reset;
+         dl_d    <= ioctl_download;
+         if reset = '1' and reset_d = '0' then
+            rx_count <= (others => '0');
+            rx_sum   <= (others => '0');
+         elsif ioctl_wr = '1' then
+            rx_count <= rx_count + 1;
+            rx_sum   <= rx_sum + unsigned(ioctl_dout);
+         end if;
+         if ioctl_download = '1' and dl_d = '0' then
+            ld_index <= ioctl_index;
+         end if;
+
+         -- read back: scan_data belongs to the address one clock earlier
+         scan_valid <= scan;
+         scan_last  <= scan_addr;
+         if scan_valid = '1' then
+            scan_acc <= scan_acc + unsigned(scan_data);
+            for i in 0 to 5 loop
+               if scan_last = i then
+                  ram_first(i) <= scan_data;
+               end if;
+            end loop;
+            if scan_last = 2047 then
+               ram_sum <= scan_acc + unsigned(scan_data);
+            end if;
+         end if;
+         if ioctl_download = '0' and dl_d = '1' then
+            scan      <= '1';
+            scan_addr <= 0;
+            scan_acc  <= (others => '0');
+         elsif scan = '1' then
+            if scan_addr = 2047 then
+               scan <= '0';
+            else
+               scan_addr <= scan_addr + 1;
+            end if;
          end if;
       end if;
    end process;

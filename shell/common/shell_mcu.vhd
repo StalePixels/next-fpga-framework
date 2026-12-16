@@ -2,14 +2,15 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
 -- The shell's microcontroller: SERV (RISC-V RV32I, bit-serial, no CSRs) with
--- its register file in LUT RAM, an 8 KB RAM for program and data, an SPI
+-- its register file in LUT RAM, a 16 KB RAM for program and data, an SPI
 -- port for the SD card on chip select 0, a counter, a settings register,
--- the HUD's menu input and control, and the HUD memory's write port.
+-- the HUD's menu input and control, the HUD memory's write port, and the
+-- microcontroller side of the download port (shell_ioctl).
 --
--- The RAM is four 2048 x 8 byte lanes, each a block RAM, loaded with the
+-- The RAM is four 4096 x 8 byte lanes in block RAM, loaded with the
 -- program (shell_mcu_program_pkg) by the bitstream. SERV fetches on one
--- port and loads and stores on the other. On the Spartan-6 a smaller lane
--- would go into a 9 Kbit block RAM, whose initial contents are not
+-- port and loads and stores on the other. Lanes of 2048 or more bytes keep
+-- the Spartan-6 off its 9 Kbit block RAMs, whose initial contents are not
 -- reliable.
 --
 -- Memory map (bytes):
@@ -26,6 +27,11 @@
 --               only
 --   0x8000001C  the core's folder name, characters 4 to 7, read only
 --   0x80000020  the board: 2, 4 or 5, read only
+--   0x80000024  download: bit 0 ioctl_download, bits 15..8 ioctl_index
+--   0x80000028  download address: the address of the next byte
+--   0x8000002C  download data: a write sends bits 7..0 to the address,
+--               then moves the address on by one; a read gives busy in
+--               bit 0, high until the core side has taken the byte
 --   0x40000000  HUD memory, 4 KB, byte stores only (o_hud_*); reads give
 --               nothing useful
 --
@@ -58,7 +64,17 @@ entity shell_mcu is
 
       o_hud_we   : out std_logic := '0';
       o_hud_addr : out std_logic_vector(11 downto 0) := (others => '0');
-      o_hud_data : out std_logic_vector(7 downto 0) := (others => '0')
+      o_hud_data : out std_logic_vector(7 downto 0) := (others => '0');
+
+      -- download port, to shell_ioctl: a byte is o_dl_addr and o_dl_data,
+      -- sent by a change of o_dl_req and taken when i_dl_ack (synchronised
+      -- to i_clk) equals it again
+      o_dl_on    : out std_logic;
+      o_dl_index : out std_logic_vector(7 downto 0);
+      o_dl_addr  : out std_logic_vector(26 downto 0);
+      o_dl_data  : out std_logic_vector(7 downto 0);
+      o_dl_req   : out std_logic;
+      i_dl_ack   : in  std_logic
    );
 end entity;
 
@@ -190,6 +206,12 @@ architecture rtl of shell_mcu is
    signal counter   : unsigned(31 downto 0) := (others => '0');
    signal settings  : std_logic_vector(4 downto 0) := "00111";
    signal control   : std_logic_vector(2 downto 0) := "000";
+   signal dl_on     : std_logic := '0';
+   signal dl_index  : std_logic_vector(7 downto 0) := (others => '0');
+   signal dl_next   : unsigned(26 downto 0) := (others => '0');
+   signal dl_addr   : std_logic_vector(26 downto 0) := (others => '0');
+   signal dl_data   : std_logic_vector(7 downto 0) := (others => '0');
+   signal dl_req    : std_logic := '0';
 
 begin
 
@@ -291,8 +313,8 @@ begin
       signal b_ad : natural range 0 to MCU_RAM_WORDS - 1;
    begin
       we   <= dbus_cyc and dbus_we and dbus_sel(lane) and not dbus_adr(31) and not dbus_adr(30) and not dbus_ack;
-      a_ad <= to_integer(unsigned(ibus_adr(12 downto 2)));
-      b_ad <= to_integer(unsigned(dbus_adr(12 downto 2)));
+      a_ad <= to_integer(unsigned(ibus_adr(13 downto 2)));
+      b_ad <= to_integer(unsigned(dbus_adr(13 downto 2)));
       process (i_clk)
       begin
          if rising_edge(i_clk) then
@@ -379,6 +401,8 @@ begin
                io_rdt <= CORE_DIR(63 downto 32);
             when "1000" =>
                io_rdt(3 downto 0) <= std_logic_vector(to_unsigned(BOARD, 4));
+            when "1011" =>
+               io_rdt(0) <= dl_req xor i_dl_ack;
             when others =>
                null;
          end case;
@@ -414,6 +438,16 @@ begin
                   settings <= dbus_dat(4 downto 0);
                when "0101" =>
                   control <= dbus_dat(2 downto 0);
+               when "1001" =>
+                  dl_on    <= dbus_dat(0);
+                  dl_index <= dbus_dat(15 downto 8);
+               when "1010" =>
+                  dl_next <= unsigned(dbus_dat(26 downto 0));
+               when "1011" =>
+                  dl_addr <= std_logic_vector(dl_next);
+                  dl_data <= dbus_dat(7 downto 0);
+                  dl_next <= dl_next + 1;
+                  dl_req  <= not dl_req;
                when others =>
                   null;
             end case;
@@ -426,6 +460,7 @@ begin
             spi_fast <= '0';
             settings <= "00111";
             control  <= "000";
+            dl_on    <= '0';
          end if;
       end if;
    end process;
@@ -435,5 +470,10 @@ begin
    o_sd_mosi  <= spi_shift(7);
    o_settings <= settings;
    o_control  <= control;
+   o_dl_on    <= dl_on;
+   o_dl_index <= dl_index;
+   o_dl_addr  <= dl_addr;
+   o_dl_data  <= dl_data;
+   o_dl_req   <= dl_req;
 
 end architecture;

@@ -4,6 +4,7 @@
  * Reads the Next's machine settings from /machines/next/config.ini on the
  * SD card (SPI, chip select 0, FAT32) and hands them to the shell, then
  * runs the HUD when the core's folder /machines/<dir>/ has a shell.cfg.
+ * Lists and loads game files (.ncr) for the HUD's game list.
  */
 
 #include "mcu.h"
@@ -25,7 +26,27 @@ uint32_t __mulsi3(uint32_t a, uint32_t b)
     return r;
 }
 
-static uint8_t buf[512];
+/* the compiler calls these for structure copies and clears */
+void *memcpy(void *dst, const void *src, unsigned n);
+void *memcpy(void *dst, const void *src, unsigned n)
+{
+    uint8_t *d = dst;
+    const uint8_t *s = src;
+    while (n--)
+        *d++ = *s++;
+    return dst;
+}
+
+void *memset(void *dst, int c, unsigned n);
+void *memset(void *dst, int c, unsigned n)
+{
+    uint8_t *d = dst;
+    while (n--)
+        *d++ = (uint8_t)c;
+    return dst;
+}
+
+uint8_t buf[512];
 static uint8_t hc;                 /* card takes block addresses */
 static uint32_t fat_lba, data_lba, spc;
 
@@ -161,35 +182,166 @@ static int fat_init(void)
 
 static uint32_t cluster_lba(uint32_t c) { return data_lba + (c - 2) * spc; }
 
-/* Finds a short name in a directory, following the directory's cluster
- * chain. Returns its first cluster, or 0; *size gets its length. */
-static uint32_t find(uint32_t dir, const char *name, uint32_t *size)
+/* Calls fn for each entry of a directory whose short name matches pat
+ * ('?' matches any character), following the directory's cluster chain,
+ * until fn returns nonzero. */
+typedef int (*entry_fn)(const uint8_t *d, void *ctx);
+
+static void dir_scan(uint32_t dir, const char *pat, entry_fn fn, void *ctx)
 {
     uint32_t s, e;
     int i;
     while (dir >= 2 && dir < 0x0ffffff8u) {
         for (s = 0; s < spc; s++) {
             if (!read_sector(cluster_lba(dir) + s))
-                return 0;
+                return;
             for (e = 0; e < 512; e += 32) {
-                uint8_t *d = buf + e;
+                const uint8_t *d = buf + e;
                 if (d[0] == 0)
-                    return 0;
+                    return;
                 if (d[0] == 0xe5 || d[11] == 0x0f)
                     continue;
-                for (i = 0; i < 11 && d[i] == (uint8_t)name[i]; i++)
+                for (i = 0; i < 11 && (pat[i] == '?' || d[i] == (uint8_t)pat[i]); i++)
                     ;
-                if (i == 11) {
-                    *size = le32(d + 28);
-                    return le16(d + 26) | le16(d + 20) << 16;
-                }
+                if (i == 11 && fn(d, ctx))
+                    return;
             }
         }
         if (!read_sector(fat_lba + (dir >> 7)))
-            return 0;
+            return;
         dir = le32(buf + ((dir & 127) << 2)) & 0x0fffffffu;
     }
-    return 0;
+}
+
+static uint32_t entry_cluster(const uint8_t *d) { return le16(d + 26) | le16(d + 20) << 16; }
+
+struct found { uint32_t cluster, size; };
+
+static int found_fn(const uint8_t *d, void *ctx)
+{
+    struct found *f = ctx;
+    f->cluster = entry_cluster(d);
+    f->size = le32(d + 28);
+    return 1;
+}
+
+/* Finds a short name in a directory. Returns its first cluster, or 0;
+ * *size gets its length. */
+static uint32_t find(uint32_t dir, const char *name, uint32_t *size)
+{
+    struct found f = { 0, 0 };
+    dir_scan(dir, name, found_fn, &f);
+    *size = f.size;
+    return f.cluster;
+}
+
+/* game files */
+
+struct list { struct game *g; int n, max; };
+
+static int list_fn(const uint8_t *d, void *ctx)
+{
+    struct list *l = ctx;
+    if (d[11] & 0x18)                 /* a directory or the volume label */
+        return 0;
+    l->g[l->n].cluster = entry_cluster(d);
+    l->g[l->n].size = le32(d + 28);
+    return ++l->n == l->max;
+}
+
+int ncr_list(uint32_t dir, struct game *g, int max)
+{
+    struct list l = { g, 0, max };
+    int i, j, n = 0;
+    dir_scan(dir, "????????NCR", list_fn, &l);
+    /* keep the files whose first sector is a game file header */
+    for (i = 0; i < l.n; i++) {
+        if (g[i].cluster < 2 || g[i].size < 12 || !read_sector(cluster_lba(g[i].cluster)) ||
+            buf[0] != 'S' || buf[1] != 'P' || buf[2] != 'N' || buf[3] != 'C')
+            continue;
+        g[n] = g[i];
+        g[n].name_len = buf[5] < GAME_NAME ? buf[5] : GAME_NAME;
+        for (j = 0; j < g[n].name_len; j++)
+            g[n].name[j] = buf[8 + j];
+        n++;
+    }
+    return n;
+}
+
+/* CRC-32 (reflected, polynomial 0xEDB88320), four bits at a time */
+static const uint32_t crc_nibble[16] = {
+    0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4,
+    0x4db26158, 0x5005713c, 0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
+    0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c
+};
+
+static uint32_t crc_byte(uint32_t crc, uint8_t b)
+{
+    crc ^= b;
+    crc = (crc >> 4) ^ crc_nibble[crc & 15];
+    return (crc >> 4) ^ crc_nibble[crc & 15];
+}
+
+static void dl_wait(void)
+{
+    while (DL_DATA & 1u)
+        ;
+}
+
+/* Loads a game file through the download port. The file is contiguous:
+ * its sectors are read in order from its first cluster. */
+#define MAX_LOADS 41                  /* as many as fit a 512-byte header */
+
+static struct { uint32_t addr, len; uint8_t index; } loads[MAX_LOADS];
+
+int ncr_load(const struct game *g)
+{
+    uint32_t lba = cluster_lba(g->cluster), pos, head, total, want;
+    uint32_t crc = 0xffffffffu, r, n, nloads;
+
+    if (!read_sector(lba++))
+        return LOAD_READ_ERROR;
+    nloads = buf[6];
+    head = 8 + buf[5] + 12u * nloads;
+    for (r = 0; r < buf[7] && head < 508; r++)
+        head += 1 + buf[head];
+    if (buf[4] != 1 || head > 508 || nloads > MAX_LOADS)
+        return LOAD_BAD_FILE;
+    total = head + 4;
+    for (r = 0; r < nloads; r++) {
+        const uint8_t *rec = buf + 8 + buf[5] + 12 * r;
+        loads[r].index = rec[0];
+        loads[r].addr = le32(rec + 4);
+        loads[r].len = le32(rec + 8);
+        total += loads[r].len;
+    }
+    if (total != g->size)
+        return LOAD_BAD_FILE;
+    want = le32(buf + head);
+    for (pos = 0; pos < head; pos++)
+        crc = crc_byte(crc, buf[pos]);
+    pos = head + 4;
+
+    for (r = 0; r < nloads; r++) {
+        uint32_t index = (uint32_t)loads[r].index << 8;
+        DL_CTRL = index;
+        DL_CTRL = index | 1u;
+        DL_ADDR = loads[r].addr;
+        for (n = loads[r].len; n; n--, pos++) {
+            uint8_t b;
+            if ((pos & 511) == 0 && !read_sector(lba++)) {
+                DL_CTRL = 0;
+                return LOAD_READ_ERROR;
+            }
+            b = buf[pos & 511];
+            crc = crc_byte(crc, b);
+            dl_wait();
+            DL_DATA = b;
+        }
+        dl_wait();
+        DL_CTRL = index;
+    }
+    return ~crc == want ? LOAD_OK : LOAD_CRC_ERROR;
 }
 
 /* key=value line scan: a line that starts with one of the keys and '='
@@ -233,7 +385,7 @@ static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
 int main(void)
 {
     uint32_t set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND;
-    uint32_t m = 0, c, size = 0, cfg = 0;
+    uint32_t m = 0, c, size = 0, cfg = 0, folder = 0;
     char dir[12];
     int i;
 
@@ -258,11 +410,11 @@ int main(void)
     }
     dir[8] = dir[9] = dir[10] = ' ';
     dir[11] = 0;
-    if (m && (c = find(m, dir, &size)) && (c = find(c, "SHELL   CFG", &size)) &&
+    if (m && (folder = find(m, dir, &size)) && (c = find(folder, "SHELL   CFG", &size)) &&
         read_sector(cluster_lba(c)))
         cfg = size < 512 ? size : 512;
     if (cfg)
-        hud_run(buf, cfg);
+        hud_run(buf, cfg, folder);
     for (;;)
         ;
 }

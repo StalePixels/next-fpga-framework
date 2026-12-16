@@ -19,6 +19,9 @@
 #define DIR_LO    REG(6)   /* the core's folder name, characters 0 to 3 */
 #define DIR_HI    REG(7)   /* characters 4 to 7 */
 #define BOARD     REG(8)   /* 2, 4 or 5 */
+#define DL_CTRL   REG(9)   /* bit 0 ioctl_download, bits 15..8 ioctl_index */
+#define DL_ADDR   REG(10)  /* address of the next download byte */
+#define DL_DATA   REG(11)  /* write: send a byte; read: bit 0 busy */
 
 /* HUD memory, byte stores only */
 #define HUD       ((volatile uint8_t *)0x40000000u)
@@ -44,7 +47,31 @@
 /* tile codes 32 to 127 */
 extern const uint8_t font[96][8];
 
-/* runs the HUD with the core's shell.cfg; does not return */
-void hud_run(const uint8_t *cfg, uint32_t len);
+/* the card sector buffer */
+extern uint8_t buf[512];
+
+/* a game file in the core's folder */
+#define GAME_NAME 22
+struct game {
+    uint32_t cluster, size;
+    uint8_t name_len;
+    uint8_t name[GAME_NAME];          /* tile codes */
+};
+
+/* fills g with up to max game files from the folder at cluster dir;
+ * returns how many */
+int ncr_list(uint32_t dir, struct game *g, int max);
+
+#define LOAD_OK         0
+#define LOAD_READ_ERROR 1
+#define LOAD_BAD_FILE   2
+#define LOAD_CRC_ERROR  3
+
+/* loads a game file through the download port */
+int ncr_load(const struct game *g);
+
+/* runs the HUD with the core's shell.cfg (len bytes, in buf) and the
+ * core's folder; does not return */
+void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder);
 
 #endif

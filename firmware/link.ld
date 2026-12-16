@@ -4,7 +4,7 @@
  * One RAM from address 0 holds the program, its data and the stack. The
  * bitstream loads the whole image, so .data needs no copy and .bss is zero.
  */
-MEMORY { ram (rwx) : ORIGIN = 0, LENGTH = 8K }
+MEMORY { ram (rwx) : ORIGIN = 0, LENGTH = 16K }
 ENTRY(_start)
 SECTIONS
 {

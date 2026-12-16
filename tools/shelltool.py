@@ -4,8 +4,9 @@
 """Preprocessing tool for StalePixels FPGA Framework cores.
 
     shelltool.py prepare <core-dir> [<overlay.ini> ...]
+    shelltool.py ncr <game.ini> <out.ncr>
 
-reads <core-dir>/core.ini, then each overlay in <core-dir> over it (a key in
+prepare reads <core-dir>/core.ini, then each overlay in <core-dir> over it (a key in
 an overlay replaces the same key in core.ini), and writes into
 <core-dir>/build/gen/:
 
@@ -22,13 +23,28 @@ an overlay replaces the same key in core.ini), and writes into
 
 and <core-dir>/build/out/shell.cfg, the shell's config file for the core's
 folder on the SD card.
+
+ncr reads a game description and writes the game file the shell's game list
+loads:
+
+    [game]
+    name = Game name
+    [load]
+    blocks =
+        <ioctl_index> <address> <file>
+        ...
+
+Each block is a file, relative to game.ini, sent through the download port
+with that index from that address, in the order listed.
 """
 
 import argparse
 import configparser
 import math
 import pathlib
+import struct
 import sys
+import zlib
 
 INPUT_HZ = 50_000_000
 
@@ -65,6 +81,25 @@ SHELL_CFG_MAGIC = b"SPSH"
 SHELL_CFG_VERSION = 1
 CFG_CORE_NAME = 1      # the core's name, tile codes
 CFG_CORE_VERSION = 2   # the core's version, tile codes
+CFG_GAMES = 3          # the HUD has the game list; no data
+
+# Game files (.ncr): the header, then the ROM data.
+#   0  "SPNC"
+#   4  format version
+#   5  name length N
+#   6  load records L
+#   7  DIP switch records D
+#   8  the name, N tile codes
+#      L load records of 12 bytes: ioctl_index, 3 bytes 0, address and
+#      length (32 bits each, low byte first)
+#      D DIP switch records: a length byte, then that many bytes
+#      the CRC-32 (zlib's, low byte first) of every byte of the file but
+#      these four
+#      the ROM data: each load record's bytes, in record order
+# The header and the CRC fit in the first 512 bytes, one card sector.
+NCR_MAGIC = b"SPNC"
+NCR_VERSION = 1
+NCR_HEADER_MAX = 512
 
 # HDMI audio sample rate, and the N that HDMI recommends for it
 # (128 * fs / 1000).
@@ -198,14 +233,18 @@ def read_core(core_dir, overlays):
         raise ToolError(f"{path}: [core] dir must be 1 to 8 letters, digits, _ or -: "
                         f"the SD card folder /machines/<dir>/ is found by its short name")
     for key in ("name", "version"):
-        core[key + "_tiles"] = tile_codes(path, key, core[key])
+        core[key + "_tiles"] = tile_codes(f"{path}: [core] {key}", core[key])
+    games = ini["core"].get("games", "no").strip().lower()
+    if games not in ("yes", "no"):
+        raise ToolError(f"{path}: [core] games must be yes or no")
+    core["games"] = games == "yes"
     if video["h_visible"] < HUD_W or video["v_visible"] < HUD_H:
         raise ToolError(f"{path}: [video] the visible picture is smaller than the "
                         f"{HUD_W} x {HUD_H} HUD")
     return clocks, video, audio, files, core
 
 
-def tile_codes(path, key, text):
+def tile_codes(where, text):
     """Text as HUD tile codes: the ZX Spectrum character set, in which
     0x5E is an up arrow, 0x60 the pound sign and 0x7F the copyright sign."""
     codes = []
@@ -217,10 +256,9 @@ def tile_codes(path, key, text):
         elif 32 <= ord(c) <= 126 and c not in "^`":
             codes.append(ord(c))
         else:
-            raise ToolError(f"{path}: [core] {key}: '{c}' is not in the HUD's "
-                            f"character set")
+            raise ToolError(f"{where}: '{c}' is not in the HUD's character set")
     if len(codes) > 255:
-        raise ToolError(f"{path}: [core] {key} is too long")
+        raise ToolError(f"{where} is too long")
     return bytes(codes)
 
 
@@ -229,8 +267,64 @@ def shell_cfg(core):
     for kind, tiles in ((CFG_CORE_NAME, core["name_tiles"]),
                         (CFG_CORE_VERSION, core["version_tiles"])):
         data += bytes([kind, len(tiles)]) + tiles
+    if core["games"]:
+        data += bytes([CFG_GAMES, 0])
     data += bytes([0])
     return bytes(data)
+
+
+def ncr_build(name_tiles, loads, dips=()):
+    """A game file: name_tiles, loads as (ioctl_index, address, data),
+    dips as byte strings."""
+    if len(name_tiles) > 255 or len(loads) > 255 or len(dips) > 255:
+        raise ToolError("ncr: too many name characters, load records or DIP records")
+    head = bytearray(NCR_MAGIC) + bytes([NCR_VERSION, len(name_tiles), len(loads), len(dips)])
+    head += name_tiles
+    for index, address, data in loads:
+        if not 0 <= index <= 255 or not 0 <= address < 2 ** 27:
+            raise ToolError(f"ncr: load record index {index} or address {address:#x} "
+                            f"is out of range")
+        head += struct.pack("<B3xII", index, address, len(data))
+    for d in dips:
+        if len(d) > 255:
+            raise ToolError("ncr: a DIP switch record is longer than 255 bytes")
+        head += bytes([len(d)]) + d
+    if len(head) + 4 > NCR_HEADER_MAX:
+        raise ToolError(f"ncr: the header is {len(head) + 4} bytes, over "
+                        f"{NCR_HEADER_MAX}")
+    data = b"".join(d for _, _, d in loads)
+    crc = zlib.crc32(data, zlib.crc32(head))
+    return bytes(head) + struct.pack("<I", crc) + data
+
+
+def ncr_from_ini(path):
+    if not path.is_file():
+        raise ToolError(f"{path}: not found")
+    ini = configparser.ConfigParser()
+    ini.optionxform = str
+    ini.read(path)
+    for section in ("game", "load"):
+        if section not in ini:
+            raise ToolError(f"{path}: no [{section}] section")
+    name = ini["game"].get("name", "").strip()
+    if not name:
+        raise ToolError(f"{path}: [game] has no name")
+    loads = []
+    for line in ini["load"].get("blocks", "").strip().splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            raise ToolError(f"{path}: [load] '{line}' is not <index> <address> <file>")
+        try:
+            index, address = int(parts[0], 0), int(parts[1], 0)
+        except ValueError:
+            raise ToolError(f"{path}: [load] '{line}': index and address must be numbers")
+        f = path.parent / parts[2]
+        if not f.is_file():
+            raise ToolError(f"{path}: [load] {parts[2]} not found")
+        loads.append((index, address, f.read_bytes()))
+    if not loads:
+        raise ToolError(f"{path}: [load] lists no blocks")
+    return ncr_build(tile_codes(f"{path}: [game] name", name), loads)
 
 
 def solve_audio_ncts(pix_hz):
@@ -1001,10 +1095,15 @@ def main():
     p.add_argument("core_dir", type=pathlib.Path)
     p.add_argument("overlays", nargs="*", metavar="overlay.ini",
                    help="build description files in core_dir read over core.ini")
+    p = sub.add_parser("ncr", help="write a game file")
+    p.add_argument("game_ini", type=pathlib.Path)
+    p.add_argument("out", type=pathlib.Path)
     args = ap.parse_args()
     try:
         if args.cmd == "prepare":
             prepare(args.core_dir.resolve(), args.overlays)
+        elif args.cmd == "ncr":
+            args.out.write_bytes(ncr_from_ini(args.game_ini.resolve()))
     except ToolError as e:
         sys.exit(f"shelltool: {e}")
 

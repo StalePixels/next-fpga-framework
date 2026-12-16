@@ -33,6 +33,7 @@ shell/
     shell_sync.vhd        clock domain synchroniser
     shell_mcu.vhd         the microcontroller: SERV, RAM, SPI, counter, settings, HUD control
     shell_hud.vhd         the HUD overlay and its memory
+    shell_ioctl.vhd       the core side of the download port
     shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
   upstream/             files copied unchanged from the ZX Spectrum Next core
     serv/                 SERV, copied unchanged
@@ -53,6 +54,7 @@ cores/
     converter.ini       overlay: the sample rate converter on
     no-hdmi-audio.ini   overlay: HDMI audio off (DVI)
     rtl/                the core's HDL, with an 8 x 8 font (public domain)
+    tests/make_tests.py test game files for the game list
 ```
 
 A build writes everything into the core's `build/` directory, which git ignores.
@@ -107,6 +109,7 @@ For HDMI audio the tool uses N = 6144, the HDMI recommendation for 48 kHz, and t
 name = Kitchen Sink
 version = 0.1
 dir = kitchen
+games = yes
 
 [clocks]
 sys = 24
@@ -132,7 +135,7 @@ files =
     rtl/kitchensink.vhd
 ```
 
-`[core]` gives the core's name and version, which the HUD shows, and `dir`, the core's folder on the SD card, `/machines/<dir>/`. `dir` is 1 to 8 letters, digits, `_` or `-`, because the microcontroller finds the folder by its FAT short name. The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`.
+`[core]` gives the core's name and version, which the HUD shows, and `dir`, the core's folder on the SD card, `/machines/<dir>/`. `dir` is 1 to 8 letters, digits, `_` or `-`, because the microcontroller finds the folder by its FAT short name. The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`. `games = yes` puts the game list in the HUD menu; without it there is none.
 
 `[clocks]` lists rates in MHz. Each becomes one bit of the core's `clk` port, in the order listed. The video signals run on the first clock.
 
@@ -175,7 +178,14 @@ entity core_top is
       keyb_row   : out std_logic_vector(7 downto 0);
       keyb_col   : in  std_logic_vector(6 downto 0);
       nmi_press  : in  std_logic;
-      settings   : in  std_logic_vector(4 downto 0)
+      settings   : in  std_logic_vector(4 downto 0);
+
+      ioctl_download : in  std_logic;
+      ioctl_index    : in  std_logic_vector(7 downto 0);
+      ioctl_addr     : in  std_logic_vector(26 downto 0);
+      ioctl_dout     : in  std_logic_vector(7 downto 0);
+      ioctl_wr       : in  std_logic;
+      ioctl_wait     : out std_logic
    );
 end entity;
 ```
@@ -187,6 +197,7 @@ end entity;
 - `AUDIO_L` and `AUDIO_R` follow MiSTer: 16 bits each, signed when `AUDIO_S` is 1 and unsigned when it is 0. They are synchronous to `clk(0)`.
 - The input signals are synchronous to `clk(0)`; see Input.
 - `settings` is synchronous to `clk(0)`; see Machine settings.
+- The `ioctl_*` signals are the download port, synchronous to `clk(0)`; see Game files.
 
 ## Video
 
@@ -267,7 +278,7 @@ The shell's microcontroller reads the Next's machine settings from `/machines/ne
 
 Bits 0 to 2 are 1 until the settings are read, and stay 1 when there is no card, no file system, no file, or no line for the key. A line in the file that starts with the key, then `=`, then `0` or `1`, sets the key. The rest of the file is ignored.
 
-The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and an 8 KB RAM in four block RAMs for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
+The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and a 16 KB RAM in block RAM for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
 
 The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
 
@@ -293,7 +304,39 @@ DRIVE opens and closes the menu. The arrow keys or pad directions move, Enter or
 
 While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 0, `keyb_col` reads all 1, and `ps2_key` does not change.
 
-`shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. The microcontroller skips record types it does not know.
+`shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. Type 3, with no data, puts the game list in the menu. The microcontroller skips record types it does not know.
+
+The HUD shows over the core's picture, so a core whose video stops while it is in reset shows no HUD while a game loads.
+
+## Game files
+
+A game is one `.ncr` file in the core's folder. With the game list on, the menu starts with **Games**: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. A file that cannot be read, has a bad header, or fails its CRC shows `Read error`, `Bad file` or `CRC error`. The core then stays in reset until a load works or Reset core.
+
+A file must be contiguous on the card: the microcontroller reads its sectors in order from its first cluster. The CRC catches a file that is not. Loading runs at the speed of SERV, a few kilobytes a second.
+
+The download port follows MiSTer:
+
+- `ioctl_download` is high while a load record's data comes, and `ioctl_index` is that record's index.
+- `ioctl_wr` is a one-clock pulse for each byte, with `ioctl_addr` and `ioctl_dout` valid.
+- While the core holds `ioctl_wait` high, no `ioctl_wr` comes.
+
+The core decides where each byte goes. It is in reset during the whole load, so its download logic must not depend on `reset`.
+
+`shelltool.py ncr <game.ini> <out.ncr>` makes a game file from a description:
+
+```
+[game]
+name = Game name
+
+[load]
+blocks =
+    0 0x0000 rom1.bin
+    0 0x4000 rom2.bin
+```
+
+Each block line is an `ioctl_index`, a start address and a file relative to `game.ini`. The blocks load in the order listed.
+
+The file holds, in order: the bytes `SPNC`, a format version (1), the name's length, the number of load records and the number of DIP switch records; the name in tile codes; the load records, 12 bytes each (index, three zero bytes, then the address and the length, 32 bits each, low byte first); the DIP switch records, each a length byte and that many bytes; the CRC-32 (as zlib computes it, low byte first) of every byte of the file but these four; then the ROM data of each load record in turn. Everything before the ROM data fits in the first 512 bytes.
 
 ## Board pins
 
@@ -323,10 +366,13 @@ Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 
   - The matrix view, the Next's rows and columns as the keys' names, and beside it the last eight `ps2_key` events, newest at the top: E0 for an extended key, the code in hex, DN or UP.
   - `NMI PRESSES`: how many `nmi_press` pulses have arrived, green while one is high.
   - Beside it, `settings`: `SD` and `FAT` show whether the SD card and its FAT32 file system were found, and `DBL`, `60HZ` and `SND` the `scandoubler`, `50_60hz` and `hdmisound` values.
+  - `LD`: the download port. `I` is the last `ioctl_index`, `N` the bytes received since the last reset and `S` their sum. `R` is the sum of the whole 2 KB load RAM and the six bytes after it are the RAM's first bytes, both read back from the RAM after each download. All in hex.
 - Four ramps along the bottom: red, green, blue and grey, each in eight steps, one for each RGB333 level.
 - A white line on the outermost pixels, with a black line just inside it.
 
-Kitchen Sink builds with all three keyboard views and `nmi = core`. Its folder on the SD card is `/machines/kitchen/`.
+Kitchen Sink builds with all three keyboard views and `nmi = core`. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
+
+Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, whatever the index. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what line `LD` shows after each one: two that load, and one with a changed byte, which shows `CRC error`.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
 
