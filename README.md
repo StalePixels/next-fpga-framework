@@ -289,7 +289,7 @@ cost_table = 6
 | `[sram] clock` | a name from `[clocks]` | none, required in the section | The SRAM port, on that clock (SRAM). With no `[sram]` section there is no port. |
 | `[sd] core` | `yes`, `no` | `no` | The SD card goes to the core (SD card). Excludes `[core] games`. |
 | `[constraints] issue2`, `issue4`, `issue5` | constraint files | none | The core's own constraint files for that board, added after the shell's |
-| `[build] effort` | `normal`, `high` | `normal` | Issue 2 only. `high` sets XST, MAP and PAR to High effort, and MAP and PAR to the extra effort "Continue on Impossible". |
+| `[build] effort` | `normal`, `high` | `normal` | `high` makes the tools work harder to meet timing, and the build takes longer. On Issue 2 it sets XST, MAP and PAR to High effort, and MAP and PAR to the extra effort "Continue on Impossible". On Issue 4 and 5 it selects the implementation strategy `Performance_ExplorePostRoutePhysOpt`. |
 | `[build] cost_table` | 1 to 100 | ISE's own | Issue 2 only. The placer's start point. Another value gives another placement, which can meet timing when one does not. |
 
 These cannot go together, and the tool stops with an error:

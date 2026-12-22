@@ -65,6 +65,11 @@ foreach f $data_files {
 add_files -fileset constrs_1 [concat $shell_dir/boards/$board/shell_$board.xdc $constraint_files]
 set_property top shell_top_$board [current_fileset]
 
+# More placement and routing effort, for a core that asks for it
+if {$settings(effort) eq "high"} {
+   set_property strategy Performance_ExplorePostRoutePhysOpt [get_runs impl_1]
+}
+
 launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
 
