@@ -14,13 +14,15 @@
 --   TMDS_IGUARD   data island guard band: TERC4 code for i_aux on channel 0,
 --                 the fixed guard band on channels 1 and 2
 --
--- shell_tmds_video: HDMI coding without audio, for shell_hdmi_video_out:
--- i_data while i_de is high, the symbol video_symbol(CHANNEL, i_code) while
--- it is low. Eight codes for each channel hold every symbol it needs.
+-- shell_tmds_video: i_data while i_de is high, the symbol
+-- video_symbol(CHANNEL, i_code) while it is low.
 --
--- Both take two clocks from i_data to o_q, as do shell_tmds_channel's
--- other inputs. shell_tmds_video takes one clock from i_code: give it the
--- code one clock later than the data. o_q(0) is sent first.
+-- shell_tmds_symbol: i_data while i_de is high, the symbol i_sym while it is
+-- low. shell_hdmi_video_out uses it.
+--
+-- All take two clocks from i_data to o_q, as do shell_tmds_channel's
+-- other inputs. shell_tmds_video takes one clock from i_code, and
+-- shell_tmds_symbol from i_sym: give them those one clock later than the data. o_q(0) is sent first.
 -- The running disparity is always even, so it is kept in units of two, and
 -- it restarts at every video period.
 
@@ -301,6 +303,53 @@ begin
          if de_1 = '0' then
             disp  <= 0;
             q_out <= video_symbol(CHANNEL, i_code);
+         else
+            b     := balance(q_m, disp);
+            disp  <= b.disp;
+            q_out <= b.q;
+         end if;
+      end if;
+   end process;
+
+   o_q <= q_out;
+
+end architecture;
+
+-------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+use work.shell_tmds_pkg.all;
+
+entity shell_tmds_symbol is
+   port (
+      i_clk  : in  std_logic;
+      i_data : in  std_logic_vector(7 downto 0);
+      i_de   : in  std_logic;
+      i_sym  : in  std_logic_vector(9 downto 0);   -- one clock later than i_data and i_de
+      o_q    : out std_logic_vector(9 downto 0)
+   );
+end entity;
+
+architecture rtl of shell_tmds_symbol is
+
+   signal q_m   : std_logic_vector(8 downto 0) := (others => '0');
+   signal de_1  : std_logic := '0';
+   signal disp  : disparity_t := 0;
+   signal q_out : std_logic_vector(9 downto 0) := (others => '0');
+
+begin
+
+   process (i_clk)
+      variable b : balanced_t;
+   begin
+      if rising_edge(i_clk) then
+         q_m  <= minimise(i_data);
+         de_1 <= i_de;
+         if de_1 = '0' then
+            disp  <= 0;
+            q_out <= i_sym;
          else
             b     := balance(q_m, disp);
             disp  <= b.disp;

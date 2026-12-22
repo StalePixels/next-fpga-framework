@@ -4,10 +4,10 @@
 -- HDMI output encoding, after shell_hdmi's timing generator and line
 -- buffers. A build has one of the two (shell_audio_pkg HDMI_AUDIO):
 --
---   shell_hdmi_out        each line has a data island with audio and
---                         InfoFrames (shell_hdmi_island)
---   shell_hdmi_video_out  no audio: each frame has one data island, with the
---                         AVI InfoFrame
+--   shell_hdmi_out        the core's audio: each line has a data island with
+--                         audio and InfoFrames (shell_hdmi_island)
+--   shell_hdmi_video_out  silence: each line has a data island with one
+--                         packet, and every packet is a constant
 --
 -- Both are HDMI coding: each active line has its video preamble and guard
 -- band.
@@ -129,8 +129,10 @@ end architecture;
 
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 
 use work.shell_video_pkg.all;
+use work.shell_clocks_pkg.all;
 use work.shell_packets_pkg.all;
 use work.shell_tmds_pkg.all;
 
@@ -151,82 +153,168 @@ end entity;
 
 architecture rtl of shell_hdmi_video_out is
 
-   -- The island is at the start of the first line after the picture, where
-   -- both syncs are high, so all its symbols are constant:
+   -- The island has one packet, in the horizontal blanking of every line:
    --
-   --   0  .. 7    island preamble
-   --   8  .. 9    leading guard band
-   --   10 .. 41   the AVI InfoFrame, from PACKET_ROM
-   --   42 .. 43   trailing guard band
+   --   P0 - 10 .. P0 - 3    island preamble
+   --   P0 - 2  .. P0 - 1    leading guard band
+   --   P0      .. P0 + 31   packet
+   --   P0 + 32 .. P0 + 33   trailing guard band
    --
-   -- The rest of the table is control tokens.
-   type codes_t is array (0 to 63) of std_logic_vector(8 downto 0);   -- channels 2, 1, 0
+   -- P0 is a multiple of 32, so the low bits of i_h are the pixel within the
+   -- packet. The line's packet is, in this order: the AVI InfoFrame on the
+   -- first line after the picture, the audio InfoFrame two lines later, an
+   -- audio sample packet when one is due, audio clock regeneration when it is
+   -- due, or a null packet.
+   constant P0     : natural := (HDMI_H_ACTIVE + 14 + 31) / 32 * 32;
+   constant CHOOSE : natural := P0 - 16;   -- picks the line's packet
 
-   function island return codes_t is
-      variable t : codes_t := (others => "000" & "000" & "011");
+   -- Each audio sample packet has four samples of zero, so 48 packets make an
+   -- IEC 60958 block of 192 frames. The display takes one sample every
+   -- 128 * CTS / N clocks. With N = 6144 that is 12 packets every CTS clocks:
+   -- LONG of them come after PERIOD + 1 clocks, and the others after PERIOD.
+   -- Audio clock regeneration goes out once every 12 packets, a millisecond.
+   constant PERIOD : natural := HDMI_AUDIO_CTS / 12;
+   constant LONG   : natural := HDMI_AUDIO_CTS mod 12;
+
+   -- packets: 0 to 3 from PACKET_ROM, 4 to 7 from SILENCE_ROM
+   subtype packet_t is unsigned(2 downto 0);
+
+   -- The ROM: header bit, channel 2, channel 1. Of a channel's four bits,
+   -- bit 3 is set only when all four are, so it is left out.
+   subtype word_t is std_logic_vector(6 downto 0);
+   type    rom_t  is array (0 to 255) of word_t;
+
+   function build_rom return rom_t is
+      variable t : rom_t;
       variable p : std_logic_vector(8 downto 0);
    begin
-      for i in 0 to 7 loop
-         t(i) := "001" & "001" & "011";
-      end loop;
-      for i in 8 to 9 loop
-         t(i)      := CODE_C & CODE_C & CODE_C;
-         t(i + 34) := CODE_C & CODE_C & CODE_C;
-      end loop;
-      for i in 0 to 31 loop
-         -- header bit, channel 2, channel 1. Only the first subpacket is
-         -- not zero, so of each channel's four bits only bit 0 is used.
-         p := PACKET_ROM(32 * PACKET_AVI + i);
-         assert p(7 downto 5) = "000" and p(3 downto 1) = "000"
-            report "the AVI InfoFrame has more than one subpacket" severity failure;
-         t(10 + i) := CODE_A & CODE_A & CODE_B;
-         if p(4) = '1' then
-            t(10 + i)(8 downto 6) := CODE_B;
-         end if;
-         if p(0) = '1' then
-            t(10 + i)(5 downto 3) := CODE_B;
-         end if;
-         if p(8) = '1' then
-            t(10 + i)(2 downto 0) := CODE_C;
-         elsif i = 0 then
-            t(10 + i)(2 downto 0) := CODE_A;
-         end if;
+      for n in 0 to 7 loop
+         for k in 0 to 31 loop
+            if n < 4 then
+               p := PACKET_ROM(32 * n + k);
+            else
+               p := SILENCE_ROM(32 * (n - 4) + k);
+            end if;
+            assert p(7) = (p(6) and p(4)) and p(3) = (p(2) and p(0))
+               report "bit 3 of a packet pixel does not follow from bits 2 and 0" severity failure;
+            t(32 * n + k) := p(8) & p(6 downto 4) & p(2 downto 0);
+         end loop;
       end loop;
       return t;
    end function;
 
-   constant CODES  : codes_t := island;
+   constant ROM : rom_t := build_rom;
 
-   signal rom_q    : std_logic_vector(8 downto 0);
+   function terc4_of(b : std_logic_vector(2 downto 0)) return std_logic_vector is
+   begin
+      return TERC4(to_integer(unsigned'((b(2) and b(0)) & b(2) & b(1) & b(0))));
+   end function;
+
+   -- packet schedule
+   signal clocks    : natural range 0 to PERIOD := 0;   -- to the next audio sample packet
+   signal audio_due : std_logic := '0';
+   signal acr_due   : std_logic := '0';
+   signal twelfth   : natural range 0 to 11 := 0;       -- the next packet's number in the block
+   signal quarter   : natural range 0 to 3 := 0;        -- is 12 * quarter + twelfth
+   signal packet    : packet_t := (others => '0');
+
+   signal rom_q     : word_t;
    attribute rom_style : string;
    attribute rom_style of rom_q : signal is "distributed";
 
-   signal island_1 : std_logic := '0';
-   signal codes_1  : std_logic_vector(8 downto 0) := (others => '0');
-   signal vpre_1   : std_logic := '0';
-   signal vguard_1 : std_logic := '0';
+   -- one clock after i_h
+   signal word_1    : word_t := (others => '0');
+   signal first_1   : std_logic := '0';
+   signal data_1    : std_logic := '0';
+   signal iguard_1  : std_logic := '0';
+   signal ipre_1    : std_logic := '0';
+   signal vguard_1  : std_logic := '0';
+   signal vpre_1    : std_logic := '0';
 
-   -- shell_tmds_video takes the codes one clock after the data
-   signal codes_2  : std_logic_vector(8 downto 0) := "000" & "000" & "011";
+   -- shell_tmds_symbol takes the symbols one clock after the data
+   signal sym_b     : std_logic_vector(9 downto 0) := "1010101011";
+   signal sym_g     : std_logic_vector(9 downto 0) := "1101010100";
+   signal sym_r     : std_logic_vector(9 downto 0) := "1101010100";
 
 begin
 
-   rom_q <= CODES(i_h mod 64);
+   assert HDMI_AUDIO_N = 6144 report "silence needs N = 6144" severity failure;
+
+   process (i_clk)
+   begin
+      if rising_edge(i_clk) then
+         if i_h = CHOOSE then
+            packet <= to_unsigned(PACKET_NULL, 3);
+            if i_v = HDMI_V_ACTIVE then
+               packet <= to_unsigned(PACKET_AVI, 3);
+            elsif i_v = HDMI_V_ACTIVE + 2 then
+               packet <= to_unsigned(PACKET_AIF, 3);
+            elsif audio_due = '1' then
+               packet <= to_unsigned(4 + SILENCE_PLAIN, 3);
+               if quarter = 0 then
+                  case twelfth is
+                     when 0      => packet <= to_unsigned(4 + SILENCE_0, 3);
+                     when 5      => packet <= to_unsigned(4 + SILENCE_5, 3);
+                     when 6 | 8  => packet <= to_unsigned(4 + SILENCE_6_8, 3);
+                     when others => null;
+                  end case;
+               end if;
+               audio_due <= '0';
+               if twelfth = 11 then
+                  twelfth <= 0;
+                  quarter <= (quarter + 1) mod 4;
+                  acr_due <= '1';
+               else
+                  twelfth <= twelfth + 1;
+               end if;
+            elsif acr_due = '1' then
+               packet  <= to_unsigned(PACKET_ACR, 3);
+               acr_due <= '0';
+            end if;
+         end if;
+
+         -- A due packet waits two lines at most, less than PERIOD.
+         if clocks = 0 then
+            audio_due <= '1';
+            if twelfth < LONG then
+               clocks <= PERIOD;
+            else
+               clocks <= PERIOD - 1;
+            end if;
+         else
+            clocks <= clocks - 1;
+         end if;
+      end if;
+   end process;
+
+   rom_q <= ROM(to_integer(packet & to_unsigned(i_h mod 32, 5)));
 
    process (i_clk)
       variable before_line : boolean;
    begin
       if rising_edge(i_clk) then
-         codes_1  <= rom_q;
-         island_1 <= '0';
-         if i_v = HDMI_V_ACTIVE and i_h < 64 then
-            island_1 <= '1';
+         word_1   <= rom_q;
+         first_1  <= '0';
+         data_1   <= '0';
+         iguard_1 <= '0';
+         ipre_1   <= '0';
+         vguard_1 <= '0';
+         vpre_1   <= '0';
+         if i_h mod 32 = 0 then
+            first_1 <= '1';
+         end if;
+         if i_h >= P0 and i_h < P0 + 32 then
+            data_1 <= '1';
+         end if;
+         if (i_h >= P0 - 2 and i_h < P0) or (i_h >= P0 + 32 and i_h < P0 + 34) then
+            iguard_1 <= '1';
+         end if;
+         if i_h >= P0 - 10 and i_h < P0 - 2 then
+            ipre_1 <= '1';
          end if;
 
          -- the video preamble and guard band end the line before each active line
          before_line := i_v = HDMI_V_TOTAL - 1 or i_v < HDMI_V_ACTIVE - 1;
-         vpre_1   <= '0';
-         vguard_1 <= '0';
          if before_line and i_h >= HDMI_H_TOTAL - 10 and i_h < HDMI_H_TOTAL - 2 then
             vpre_1 <= '1';
          end if;
@@ -234,29 +322,36 @@ begin
             vguard_1 <= '1';
          end if;
 
-         if island_1 = '1' then
-            codes_2 <= codes_1;
+         if data_1 = '1' then
+            sym_b <= TERC4(to_integer(unsigned'((not first_1) & word_1(6) & i_vs_1 & i_hs_1)));
+            sym_g <= terc4_of(word_1(2 downto 0));
+            sym_r <= terc4_of(word_1(5 downto 3));
+         elsif iguard_1 = '1' then
+            sym_b <= TERC4(to_integer(unsigned'("11" & i_vs_1 & i_hs_1)));
+            sym_g <= "0100110011";
+            sym_r <= "0100110011";
          elsif vguard_1 = '1' then
-            codes_2 <= CODE_VGUARD & CODE_VGUARD & CODE_VGUARD;
+            sym_b <= video_guard(0);
+            sym_g <= video_guard(1);
+            sym_r <= video_guard(2);
          else
-            codes_2 <= "000" & "00" & vpre_1 & '0' & i_vs_1 & i_hs_1;
+            sym_b <= control_token(i_vs_1 & i_hs_1);
+            sym_g <= control_token('0' & (vpre_1 or ipre_1));
+            sym_r <= control_token('0' & ipre_1);
          end if;
       end if;
    end process;
 
-   enc_b : entity work.shell_tmds_video
-   generic map (CHANNEL => 0)
+   enc_b : entity work.shell_tmds_symbol
    port map (i_clk => i_clk, i_data => i_rgb_1(7 downto 0), i_de => i_de_1,
-             i_code => codes_2(2 downto 0), o_q => o_tmds_b);
+             i_sym => sym_b, o_q => o_tmds_b);
 
-   enc_g : entity work.shell_tmds_video
-   generic map (CHANNEL => 1)
+   enc_g : entity work.shell_tmds_symbol
    port map (i_clk => i_clk, i_data => i_rgb_1(15 downto 8), i_de => i_de_1,
-             i_code => codes_2(5 downto 3), o_q => o_tmds_g);
+             i_sym => sym_g, o_q => o_tmds_g);
 
-   enc_r : entity work.shell_tmds_video
-   generic map (CHANNEL => 2)
+   enc_r : entity work.shell_tmds_symbol
    port map (i_clk => i_clk, i_data => i_rgb_1(23 downto 16), i_de => i_de_1,
-             i_code => codes_2(8 downto 6), o_q => o_tmds_r);
+             i_sym => sym_r, o_q => o_tmds_r);
 
 end architecture;

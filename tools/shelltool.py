@@ -976,6 +976,20 @@ def packet_pixels(hdr, subs):
              sum(sbits[i][2 * k + 1] << i for i in range(4))) for k in range(32)]
 
 
+def silence_packet(number):
+    """Audio sample packet `number` of the 48 that make one IEC 60958 block
+    of 192 frames, each with four frames of zero samples. Channel status is
+    the one that shell_hdmi_island sends: copyright not asserted (bit 2),
+    channel number 1 or 2 (bits 20, 21), 48 kHz (bit 25), 16-bit word (bit
+    33). A zero sample with channel status 1 has parity 1."""
+    subs = []
+    for frame in range(4 * number, 4 * number + 4):
+        left = frame in (2, 20, 25, 33)
+        right = frame in (2, 21, 25, 33)
+        subs.append([0] * 6 + [0x0C * left + 0xC0 * right])
+    return [0x02, 0x0F, 0x10 if number == 0 else 0], subs
+
+
 def vhdl_packets(vic, hdmi):
     n, cts = hdmi["n"], hdmi["cts"]
     acr_sub = [0, cts >> 16, cts >> 8 & 255, cts & 255, n >> 16, n >> 8 & 255, n & 255]
@@ -1010,6 +1024,25 @@ package shell_packets_pkg is
             words = [f'"{h}{c2:04b}{c1:04b}"' for h, c1, c2 in pix[8 * row:8 * row + 8]]
             last = p == 3 and row == 3
             lines.append("      " + ", ".join(words) + ("" if last else ","))
+    lines.append("""   );
+
+   -- The audio sample packets of silence, coded the same way, for a build
+   -- without HDMI audio (shell_hdmi_video_out). A block of 192 frames is 48
+   -- packets of four. Those with set channel status bits have entries of
+   -- their own, and packets 6 and 8 are the same.
+   constant SILENCE_PLAIN : natural := 0;
+   constant SILENCE_0     : natural := 1;
+   constant SILENCE_5     : natural := 2;
+   constant SILENCE_6_8   : natural := 3;
+   constant SILENCE_ROM : packet_rom_t := (""")
+    assert silence_packet(6) == silence_packet(8)
+    assert all(silence_packet(n) == silence_packet(1)
+               for n in range(48) if n not in (0, 5, 6, 8))
+    for p, number in enumerate((1, 0, 5, 6)):
+        pix = packet_pixels(*silence_packet(number))
+        for row in range(4):
+            words = [f'"{h}{c2:04b}{c1:04b}"' for h, c1, c2 in pix[8 * row:8 * row + 8]]
+            lines.append("      " + ", ".join(words) + ("" if p == 3 and row == 3 else ","))
     lines.append("""   );
 end package;
 """)
@@ -1328,8 +1361,8 @@ def vhdl_audio_pkg(audio, src):
     hdmi = "true" if audio["hdmi"] else "false"
     return f"""{HEADER.format(src=src)}
 package shell_audio_pkg is
-   -- true: HDMI carries audio. false: HDMI is video only, with an AVI
-   -- InfoFrame, and nothing uses the two values below.
+   -- true: HDMI carries the core's audio. false: HDMI carries silence, and
+   -- nothing uses the two values below.
    -- The analogue outputs carry audio either way.
    constant HDMI_AUDIO        : boolean  := {hdmi};
    -- true: the shell's sample rate converter takes the core's samples at

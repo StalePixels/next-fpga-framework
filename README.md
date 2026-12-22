@@ -26,7 +26,7 @@ shell/
     shell_pads.vhd        reader for both pad sockets
     shell_vga.vhd         scan doubler
     shell_hdmi.vhd        frame-locked HDMI line buffers and timing
-    shell_hdmi_out.vhd    HDMI coding, with audio or without
+    shell_hdmi_out.vhd    HDMI coding, with the core's audio or with silence
     shell_hdmi_island.vhd HDMI data islands: audio packets and InfoFrames
     shell_dvi.vhd         DVI output with the core's own timing
     shell_tmds_channel.vhd
@@ -254,7 +254,7 @@ With `direct` the tool does not read the two totals and the two visible sizes, s
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `sample_rate` | Hz | none, required | The rate at which the core gives audio samples |
-| `hdmi` | `yes`, `no` | `no` | HDMI carries audio. Without it HDMI is video only. In a build with no HDMI it does nothing. |
+| `hdmi` | `yes`, `no` | `no` | HDMI carries the core's audio. Without it HDMI carries silence. In a build with no HDMI it does nothing. |
 | `converter` | `yes`, `no` | `no` | The shell's sample rate converter takes the core's samples for HDMI audio. Without HDMI audio it does nothing. |
 
 With HDMI audio, the first clock is a whole multiple of `sample_rate`, and without the converter `sample_rate` is 48000. Without HDMI audio, `sample_rate` can be any whole number: the shell uses it only for `AUDIO_SAMPLE_RATE`.
@@ -480,7 +480,7 @@ The scan doubler follows the Next's `scandoubler` setting (see Machine settings)
 
 ### Adapted on HDMI
 
-HDMI carries full 24-bit colour. It is in HDMI coding: each active line starts with a video preamble and guard band. With HDMI audio on, each line has a data island in its horizontal blanking. With HDMI audio off, each frame has one data island, with the AVI InfoFrame, on the first line after the picture. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
+HDMI carries full 24-bit colour. It is in HDMI coding: each active line starts with a video preamble and guard band. With HDMI audio on, each line has a data island in its horizontal blanking. With HDMI audio off, each line has a shorter one, and the audio in it is silence. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
 
 - The core's visible pixels go into a four-line buffer in block RAM. A line of the buffer is 512 pixels, or 1024 for a core with a visible width above 512.
 - Each core line shows on a whole number of HDMI lines, centred vertically.
@@ -492,7 +492,9 @@ HDMI carries full 24-bit colour. It is in HDMI coding: each active line starts w
 
 With HDMI audio on, each data island holds two packets. The first carries up to four audio samples, or is a null packet. The second carries audio clock regeneration (N and CTS) about once a millisecond, the AVI InfoFrame and the audio InfoFrame once a frame each, or a null packet. The AVI InfoFrame gives RGB, full range, 4:3 and the CEA video code (2 for 480p, 17 for 576p). The audio InfoFrame gives two channels.
 
-Every packet in the second slot is constant for a build. The tool encodes each one, BCH parity included, into a 128-entry table in `shell_packets_pkg`, and the shell reads it out pixel by pixel. The shell builds only the audio sample packet, whose header, samples, channel status and parity depend on the samples.
+With HDMI audio off, each data island holds one packet: an audio sample packet, audio clock regeneration, one of the two InfoFrames, or a null packet. A display then gets the same kinds of packet as with HDMI audio on. Every audio sample is zero, and nothing of the core's audio reaches HDMI. Each audio sample packet has four samples, and twelve of them go out every CTS pixel clocks, which is the 48 kHz that N and CTS describe.
+
+Every packet in the second slot is constant for a build. The tool encodes each one, BCH parity included, into a 128-entry table in `shell_packets_pkg`, and the shell reads it out pixel by pixel. The four different audio sample packets of silence are in a second table. With HDMI audio on, the shell builds the audio sample packet itself, whose header, samples, channel status and parity depend on the samples.
 
 ## Audio
 
@@ -869,11 +871,11 @@ An `xc6slx16` has 9,112 LUTs, 32 block RAMs of 18 Kbit, 2 PLLs and 4 DCMs. What 
 
 | Option | LUTs | Registers | 18 Kbit block RAMs | Other |
 |---|---|---|---|---|
-| `[video] hdmi`, with no HDMI audio | 330 | 180 | 3 | 1 PLL, 1 DCM, 4 clock buffers |
-| `[audio] hdmi` | 500 | 650 | 0 | |
+| `[video] hdmi`, with no HDMI audio | 380 | 230 | 3 | 1 PLL, 1 DCM, 4 clock buffers |
+| `[audio] hdmi` | 450 | 600 | 0 | |
 | `[video] vga` | 50 | 90 | 1 | |
 | `h_visible` above 512, with HDMI | 70 | 10 | 3 | |
-| `[video] timing = direct` in place of `adapted`, 640 pixels wide, no HDMI audio | 310 fewer | 70 fewer | 7 fewer | 1 PLL, 1 DCM and 1 clock buffer fewer |
+| `[video] timing = direct` in place of `adapted`, 640 pixels wide, no HDMI audio | 360 fewer | 120 fewer | 7 fewer | 1 PLL, 1 DCM and 1 clock buffer fewer |
 | `[sram]`, with a small user in the core | 100 | 70 | 0 | |
 | `[sd] core`, with a small user in the core | 80 | 70 | 0 | |
 | `[input] mouse`, with a small user in the core | 80 | 20 | 0 | |

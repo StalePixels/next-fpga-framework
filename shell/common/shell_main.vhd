@@ -8,7 +8,7 @@
 -- VGA, HDMI or both (VGA_OUT, HDMI_OUT). Audio goes to the analogue outputs
 -- through a delta-sigma DAC per channel. With HDMI_AUDIO set, the 48 kHz
 -- samples for HDMI go to the DACs too, on the HDMI pixel clock. Without it
--- HDMI has no audio, and the DACs take the core's audio as it comes, on
+-- HDMI carries silence, and the DACs take the core's audio as it comes, on
 -- i_clk_core(0). Each board top wraps this with its clock module, its ICAP
 -- reboot logic and its pins.
 --
