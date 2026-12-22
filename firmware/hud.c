@@ -2,12 +2,15 @@
  * SPDX-License-Identifier: MPL-2.0
  *
  * DRIVE opens and closes the menu. Up and down move, select (Enter, pad
- * fire) chooses, back (Space, the pad's second button) goes back. The menu
- * is a box in the middle of the HUD in the style of the ZX Spectrum 128K
+ * fire) chooses, back (Esc, Space, the pad's second button) goes back. The
+ * menu is a box in the middle of the HUD in the style of the ZX Spectrum 128K
  * menu: a black title bar with four colour stripes, then the items on
  * white, the chosen one on cyan. Every other cell is transparent.
  *
- * With the game list on (shell.cfg), the menu starts with Games: the game
+ * The first item is Resume, which closes the menu, so Enter at once goes back
+ * to the core.
+ *
+ * With the game list on (shell.cfg), Games comes next: the game
  * files in the core's folder, by the names inside them. Choosing one loads
  * it with the core held in reset. After an error the core stays in reset
  * until a load works or Reset core. When the core has the SD card, there is
@@ -24,6 +27,10 @@
  */
 
 #include "mcu.h"
+
+/* The menu has all the time it needs, and the RAM is small: compile for size.
+ * The file and SD card code in main.c is not, because loading is slow. */
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 
 /* SHELL_VERSION, the shell's version as a string, comes from VERSION
  * through firmware/build.py */
@@ -58,9 +65,10 @@ static const uint8_t stripe_attr[5] = {
     ATTR(CYAN, GREEN, 1), ATTR(BLACK, CYAN, 1)
 };
 
-enum { ITEM_GAMES, ITEM_DIPS, ITEM_RESET, ITEM_EXIT, ITEM_ABOUT };
-static const char *const item_text[5] = { "Games", "DIP switches", "Reset core", "Exit to Next", "About" };
-static uint8_t items[5], nitems, with_games;
+enum { ITEM_RESUME, ITEM_GAMES, ITEM_DIPS, ITEM_RESET, ITEM_EXIT, ITEM_ABOUT };
+/* Resume names the button that does the same, at the right of the box */
+static const char *const item_text[6] = { "Resume           DRIVE", "Games", "DIP switches", "Reset core", "Exit to Next", "About" };
+static uint8_t items[6], nitems, with_games;
 
 /* the loaded game and its DIP switches */
 #define DIP_DEFAULTS 0
@@ -290,6 +298,7 @@ static void draw_dips(uint32_t sel, uint32_t top)
 static void build_items(void)
 {
     nitems = 0;
+    items[nitems++] = ITEM_RESUME;
     if (with_games)
         items[nitems++] = ITEM_GAMES;
     if (switches)
@@ -383,6 +392,9 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                 draw_menu(++sel);
             } else if (pressed & IN_SELECT) {
                 switch (items[sel]) {
+                case ITEM_RESUME:
+                    open = 0;
+                    break;
                 case ITEM_GAMES:
                     message("Games", "Reading");
                     ngames = ncr_list(folder, games, MAX_GAMES);
@@ -490,3 +502,5 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
         }
     }
 }
+
+#pragma clang attribute pop

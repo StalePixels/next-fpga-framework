@@ -36,6 +36,7 @@ shell/
     shell_ps2_keys.vhd    PS/2 keyboard receiver
     shell_matrix_keys.vhd matrix scan and NMI combos
     shell_key_table.vhd   key-state table and the views
+    shell_event_gate.vhd  the event view's way past the open HUD
     shell_sync.vhd        clock domain synchroniser
     shell_mcu.vhd         the microcontroller: SERV, RAM, SPI, counter, settings, HUD control
     shell_hud.vhd         the HUD overlay and its memory
@@ -67,8 +68,10 @@ cores/
     core.ini            build description
     converter.ini       overlay: the sample rate converter on
     no-hdmi-audio.ini   overlay: HDMI audio off (DVI)
+    computer.ini        overlay: Kitchen Sink 2, a second top file for the parts core.ini's build cannot have
     rtl/                the core's HDL, with an 8 x 8 font (public domain)
     tests/make_tests.py test game files for the game list
+    tests/make_computer.py  the data files of Kitchen Sink 2
 ```
 
 A build writes everything into the core's `build/` directory, which git ignores.
@@ -466,7 +469,7 @@ Combos: with NMI held, the digits 1 to 9 and 0 on the matrix give F1 to F10. Whi
 
 The matrix is scanned every 5 ms, and a key changes when two scans agree. The Next's `ps2` setting gives the PS/2 keyboard's pins (PS/2 ports).
 
-The keyboard path is in every bitstream, whatever views the core uses: the HUD menu reads the arrow keys, Enter and Space from the table.
+The keyboard path is in every bitstream, whatever views the core uses: the HUD menu reads the arrow keys, Enter, Space and Esc from the table.
 
 ### Views
 
@@ -635,13 +638,14 @@ The microcontroller carries the font: the ZX Spectrum character set from the ZX 
 
 The core's folder `/machines/<dir>/` holds `shell.cfg`, which the tool makes. At start the microcontroller looks for it, by the short name `dir` that the tool puts into the shell. With no `shell.cfg` there is no HUD: the core starts and DRIVE does nothing. The core starts at once in either case.
 
-DRIVE opens and closes the menu. The arrow keys or pad directions move, Enter or pad fire selects, Space or the pad's second button goes back, and back from the menu closes it. The menu is a box in the style of the ZX Spectrum 128K menu: a black title bar with the core's name and four colour stripes, the items on white and the chosen one on cyan.
+DRIVE opens and closes the menu. The arrow keys or pad directions move, and Enter or pad fire selects. Esc (BREAK on the Next's keyboard), Space or the pad's second button goes back, and back from the menu closes it. The menu is a box in the style of the ZX Spectrum 128K menu: a black title bar with the core's name and four colour stripes, the items on white and the chosen one on cyan.
 
+- **Resume**: closes the menu. It is the first item and is chosen when the menu opens. DRIVE does the same, and the line says so.
 - **Reset core**: the same as a short press of RESET.
 - **Exit to Next**: reboots from flash slot 0, the same as a long hold of RESET.
 - **About**: the shell version, the core's name and version, and the board.
 
-While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 0, `keyb_col` reads all 1, and `ps2_key` does not change.
+While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 0, `keyb_col` reads all 1, and `ps2_key` gives no key that goes down. It still gives the keys that go up, so a key that was down when the menu opened does not stay down in the core.
 
 `shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. Type 3, with no data, puts the game list in the menu. The microcontroller skips record types it does not know.
 
@@ -649,7 +653,7 @@ The HUD shows over the core's picture, so a core whose video stops while it is i
 
 ## Game files
 
-A game is one `.ncr` file in the core's folder. With the game list on, the menu starts with **Games**: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. A file that cannot be read, has a bad header, or fails its CRC shows `Read error`, `Bad file` or `CRC error`. The core then stays in reset until a load works or Reset core.
+A game is one `.ncr` file in the core's folder. With the game list on, the menu has **Games** after Resume: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. A file that cannot be read, has a bad header, or fails its CRC shows `Read error`, `Bad file` or `CRC error`. The core then stays in reset until a load works or Reset core.
 
 A file must be contiguous on the card: the microcontroller reads its sectors in order from its first cluster. The CRC catches a file that is not. Loading runs at the speed of SERV, a few kilobytes a second.
 
@@ -753,11 +757,83 @@ Three files in `cores/kitchensink/rtl/` are examples to copy, one for each part.
 
 The SRAM test overwrites the whole SRAM after every reset.
 
-Kitchen Sink builds with the `event` and `pad` views, `symbols = yes` and `nmi = core`. It does not show the `matrix` view, which `symbols = yes` excludes, or use the SD card for the core, which the game list excludes. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
+Kitchen Sink builds with the `event` and `pad` views, `symbols = yes` and `nmi = core`. The `matrix` view, which `symbols = yes` excludes, and the SD card for the core, which the game list excludes, are in Kitchen Sink 2 (below). Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
 
 Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, except with index 254, whose bytes 0 to 7 are its DIP switch bytes. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what lines `LD` and `DIP` show after each one: two that load, with test DIP switches, and one with a changed byte, which shows `CRC error`.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. Once a game's DIP switch bytes have arrived, bit 7 of byte 0 at 0 silences both channels, on HDMI and the analogue outputs, until it is 1 again: in the test games that is Demo sound Off. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
+
+### Kitchen Sink 2
+
+Some parts of the shell exclude each other, so one build cannot show them all. Kitchen Sink 2 is a second build from the same folder, with its own top file, `rtl/computer.vhd`:
+
+```
+python3 tools/shelltool.py prepare cores/kitchensink computer.ini
+python3 cores/kitchensink/tests/make_computer.py
+```
+
+Then build it as any core. The second command writes `test.bin` into `build/out/`. Its folder on the SD card is `/machines/kitchen2/`, so both can be installed. `test.bin` goes in that folder too: without it the Next firmware stops with an error.
+
+The picture has the layout of the first build, with 640 pixels a line in place of 320 and a panel of 80 columns. A state is a word that lights up, black on green:
+
+- `JOY0`, `JOY1`, the settings and the `ps2_key` events are as in the first build. `NMI` never lights, because NMI stays with the shell.
+- The matrix view: the Next's rows and columns as the keys' names.
+- `FILE IN SRAM`: the check of `test.bin`, which the Next firmware loads. `OK`, `BAD` for a damaged file, or `NOT LOADED` when the core was started another way. The check runs once, before the SRAM test overwrites the file, so its result stays after a reset.
+- `SRAM`: the SRAM test, on a 100 MHz clock of its own.
+- `SD CARD`: `WAIT`, `NO CARD` or `FAILED`, or the kind of card: `V1`, `V2` or `HIGH CAPACITY`. Under it, the signature in sector 0, lit when it is 55AA, and the type and first sector of partition 1. The core only reads. A reset starts the card again.
+- `DOWNLOAD`: the last byte of the download port. It stays 0, because this build has no games.
+
+These files are examples to copy too:
+
+| File | `core.ini` | Shows how to |
+|---|---|---|
+| `sd_sector.vhd` | `[sd] core = yes`, with `games = no` | wait for the SD card, start it, and read a sector |
+| `sram_preload.vhd` | `[core] firmware = resource=...` | find and check a file that the Next firmware put in the SRAM |
+| `panel_rom.v` | `[sources] data` | load a memory with `$readmemh`, in a Verilog file of a VHDL core |
+| `computer.ucf`, `computer.xdc` | `[constraints]` | relax a path between two of the core's clocks |
+
+### What each build uses
+
+The first build is `core.ini` alone, the second is Kitchen Sink 2.
+
+| Option | First build | Second build |
+|---|---|---|
+| `[core] games` | `yes` | `no` |
+| `[core] firmware` | | `resource=test.bin,10` |
+| `[clocks]` | one | two |
+| `[video] h_visible`, for the width of the HDMI line buffer | 320: 512 pixels | 640: 1024 pixels |
+| `[video] vga`, `hdmi` | both | both |
+| `[audio] hdmi` | `yes` | `yes` |
+| `[audio] converter` | `no` | `yes` |
+| `[input] views` | `event`, `pad` | `matrix`, `event`, `pad` |
+| `[input] symbols` | `yes` | `no` |
+| `[input] nmi` | `core` | `shell` |
+| `[input] mouse` | `yes` | `no` |
+| `[sram] clock` | the first clock | the second clock |
+| `[sd] core` | `no` | `yes` |
+| `[constraints]` | | `issue2`, `issue4`, `issue5` |
+| `[sources] data`, `order` | none, `auto` | one file, `listed` |
+| `[build] effort`, `cost_table` | `normal`, ISE's own | `high`, 1 |
+
+| Ports of `core_top` | First build | Second build |
+|---|---|---|
+| `clk`, `reset`, `ce_pix`, colour, syncs, blanks | yes | yes |
+| `AUDIO_L`, `AUDIO_R` with `AUDIO_S` | signed | unsigned |
+| `joystick_0`, `joystick_1`, `ps2_key`, `settings` | yes | yes |
+| `keyb_row`, `keyb_col` | | yes |
+| `nmi_press` | yes | stays 0 |
+| `ioctl_*` | yes | stay 0 |
+| `sram_*` | yes | yes |
+| `ps2_b_*` | yes | |
+| `sd_*` | | yes |
+
+These have no build of their own:
+
+- `[video] vga = no` and `[video] hdmi = no`: put the line in an overlay to build with one output.
+- `[audio] hdmi = no` has the overlay `no-hdmi-audio.ini`.
+- `ioctl_wait` stays 0 in both builds: Kitchen Sink always has room for a byte.
+- A core below 55 Hz, which gets the 576-line HDMI mode.
+- `userfile=` and `config=` lines in `[core] firmware`. The tool copies them to `core.cfg` as it does `resource=`.
 
 ## Hardware and tool limits
 

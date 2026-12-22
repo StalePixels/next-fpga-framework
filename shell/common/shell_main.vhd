@@ -188,7 +188,7 @@ architecture rtl of shell_main is
    signal ps2_key_t      : std_logic_vector(10 downto 0);
    signal matrix_v       : std_logic_vector(MATRIX_KEYS - 1 downto 0);
    signal pad_v          : std_logic_vector(4 downto 0);
-   signal hud_keys       : std_logic_vector(5 downto 0);
+   signal hud_keys       : std_logic_vector(6 downto 0);
 
    -- HUD
    signal menu_core      : std_logic_vector(6 downto 0) := (others => '0');
@@ -569,15 +569,14 @@ begin
       keyb_col <= col;
    end process;
 
-   -- event view: no events reach the core while the HUD is open
-   process (i_clk_core(0))
-   begin
-      if rising_edge(i_clk_core(0)) then
-         if hud_open = '0' then
-            ps2_key <= ps2_key_t;
-         end if;
-      end if;
-   end process;
+   -- event view: while the HUD is open, only keys that go up reach the core
+   event_gate : entity work.shell_event_gate
+   port map (
+      i_clk      => i_clk_core(0),
+      i_hud_open => hud_open,
+      i_event    => ps2_key_t,
+      o_event    => ps2_key
+   );
 
    -- pads, with the pad view merged into joystick_0; nothing while the HUD
    -- is open
@@ -620,7 +619,7 @@ begin
       if rising_edge(i_clk_core(0)) then
          menu_core(3 downto 0) <= hud_keys(3 downto 0) or joy_left(3 downto 0) or joy_right(3 downto 0);
          menu_core(4) <= hud_keys(4) or joy_left(4) or joy_right(4);
-         menu_core(5) <= hud_keys(5) or joy_left(5) or joy_right(5);
+         menu_core(5) <= hud_keys(5) or hud_keys(6) or joy_left(5) or joy_right(5);
          menu_core(6) <= not i_board.btn_divmmc_n;
       end if;
    end process;

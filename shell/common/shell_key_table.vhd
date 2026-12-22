@@ -15,7 +15,7 @@
 --   o_pad      pad view, the fixed default map, in joystick bit order:
 --              right, left, down, up, fire
 --   o_hud      the HUD menu's keys, '1' = down: right, left, down, up,
---              Enter, Space from bit 0. Always built.
+--              Enter, Space, Esc from bit 0. Always built.
 --
 -- The table takes one change every two clocks: a PS/2 event first, else
 -- the next matrix or combo key (i_matrix, from shell_matrix_keys) whose
@@ -56,7 +56,7 @@ entity shell_key_table is
       o_ps2_key   : out std_logic_vector(10 downto 0);
       o_matrix    : out std_logic_vector(MATRIX_KEYS - 1 downto 0);
       o_pad       : out std_logic_vector(4 downto 0);
-      o_hud       : out std_logic_vector(5 downto 0)
+      o_hud       : out std_logic_vector(6 downto 0)
    );
 end entity;
 
@@ -95,7 +95,7 @@ architecture rtl of shell_key_table is
    signal ev_valid   : std_logic := '0';
    signal ev_key     : key_t := (others => '0');
    signal ev_down    : std_logic := '0';
-   signal hud_k      : std_logic_vector(5 downto 0) := (others => '0');
+   signal hud_k      : std_logic_vector(6 downto 0) := (others => '0');
 
 begin
 

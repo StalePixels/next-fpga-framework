@@ -112,10 +112,10 @@ package shell_keys_pkg is
       to_unsigned(256 + 16#74#, 9), to_unsigned(256 + 16#6B#, 9), to_unsigned(256 + 16#72#, 9), to_unsigned(256 + 16#75#, 9), to_unsigned(16#29#, 9)
    );
 
-   -- the HUD menu's keys: the arrow keys, Enter, Space. Order: right, left,
-   -- down, up, Enter, Space.
-   constant HUD_KEYS : key_array_t(0 to 5) := (
-      to_unsigned(256 + 16#74#, 9), to_unsigned(256 + 16#6B#, 9), to_unsigned(256 + 16#72#, 9), to_unsigned(256 + 16#75#, 9), to_unsigned(16#5A#, 9), to_unsigned(16#29#, 9)
+   -- the HUD menu's keys: the arrow keys, Enter, Space, Esc (BREAK). Order:
+   -- right, left, down, up, Enter, Space, Esc.
+   constant HUD_KEYS : key_array_t(0 to 6) := (
+      to_unsigned(256 + 16#74#, 9), to_unsigned(256 + 16#6B#, 9), to_unsigned(256 + 16#72#, 9), to_unsigned(256 + 16#75#, 9), to_unsigned(16#5A#, 9), to_unsigned(16#29#, 9), to_unsigned(16#76#, 9)
    );
 
 end package;

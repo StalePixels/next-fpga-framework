@@ -32,6 +32,7 @@ set shell_files [list \
    $shell_dir/common/shell_ps2_keys.vhd \
    $shell_dir/common/shell_matrix_keys.vhd \
    $shell_dir/common/shell_key_table.vhd \
+   $shell_dir/common/shell_event_gate.vhd \
    $shell_dir/common/shell_hud.vhd \
    $shell_dir/third_party/serv/serv_top.v \
    $shell_dir/third_party/serv/serv_state.v \
