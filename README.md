@@ -2,7 +2,7 @@
 
 StalePixels FPGA Framework: a common starting project for cores on the ZX Spectrum Next boards.
 
-The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. Kitchen Sink is the test core that uses the parts of the shell, except the SD card for the core and the `matrix` keyboard view, and the template to start a new core from.
+The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. Kitchen Sink is the test core and the template to start a new core from. It uses every part of the shell except the SD card for the core and the `matrix` keyboard view.
 
 | Board | FPGA | Toolchain | Bitstream |
 |---|---|---|---|
