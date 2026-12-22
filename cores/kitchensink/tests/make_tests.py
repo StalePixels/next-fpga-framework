@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: Kitchen Sink test game files
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Writes test game files for Kitchen Sink into cores/kitchensink/build/out/,
 and prints what Kitchen Sink's panel lines LD and DIP show after each one
 loads with its default DIP switches:

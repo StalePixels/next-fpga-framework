@@ -29,7 +29,8 @@ an overlay replaces the same key in core.ini), and writes into
     clocks.txt              the clock and HDMI settings chosen for each board
 
 and into <core-dir>/build/out/ shell.cfg, the shell's config file for the
-core's folder on the SD card, and core.cfg, the Next firmware's file for it.
+core's folder on the SD card, core.cfg, the Next firmware's file for it, and
+NOTICES.TXT, the licence notices that go with the bitstream.
 
 ncr reads a game description and writes the game file the shell's game list
 loads:
@@ -381,6 +382,42 @@ def tile_codes(where, text):
     if len(codes) > 255:
         raise ToolError(f"{where} is too long")
     return bytes(codes)
+
+
+def leading_comment(path, mark, start=""):
+    """The comment block at the top of a file, from the line that begins with
+    start, with no comment marks."""
+    lines = []
+    for line in path.read_text().splitlines():
+        if not line.startswith(mark):
+            break
+        lines.append(line[len(mark):].removeprefix(" ").rstrip())
+    first = next(i for i, line in enumerate(lines) if line and line.startswith(start))
+    return "\n".join(lines[first:]).strip()
+
+
+def notices(core):
+    """The notices that go with a bitstream: the shell's licence, and the text
+    that the licences of the third-party parts ask for."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    third = root / "shell" / "third_party"
+    own = f"{core['name']}\n"
+    if core["licence"]:
+        own += f"The core's own licence: {core['licence']}\n"
+    parts = [
+        ("StalePixels FPGA Framework",
+         "The shell in this bitstream is under the Mozilla Public License 2.0,\n"
+         "https://mozilla.org/MPL/2.0/. Its source:\n"
+         "https://github.com/StalePixels/next-fpga-framework"),
+        ("HDMI serialiser", leading_comment(third / "hdmi_out_xilinx_s6.vhd", "--", "Copyright")),
+        ("SERV", (third / "serv" / "LICENSE").read_text().strip()),
+        ("Issue 2 pin assignments",
+         leading_comment(root / "shell" / "boards" / "issue2" / "shell_issue2.ucf", "#",
+                         "ZX Spectrum Next Issue 2")),
+        ("HUD font", "The ZX Spectrum ROM character set is copyright Amstrad, and is used with\n"
+                     "Amstrad's permission."),
+    ]
+    return own + "".join(f"\n{'-' * 72}\n{title}\n\n{text}\n" for title, text in parts)
 
 
 def shell_cfg(core):
@@ -1466,6 +1503,7 @@ def prepare(core_dir, overlays):
     out.mkdir(parents=True, exist_ok=True)
     (out / "shell.cfg").write_bytes(shell_cfg(core))
     (out / "core.cfg").write_text(core_cfg(core))
+    (out / "NOTICES.TXT").write_text(notices(core))
     frame_pixels = vplan["h_total"] * vplan["v_total"]
     report = [f"video: core frame {vplan['frame_hz']:.6f} Hz, no HDMI"
               if not vplan["hdmi"] else

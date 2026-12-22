@@ -1,7 +1,7 @@
 -- StalePixels FPGA Framework: Kitchen Sink
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
--- 8 x 8 font for the characters from space (32) to underscore (95): eight
+-- 8 x 8 font for the characters from space (32) to tilde (126): eight
 -- rows per character, top row first, bit 0 the leftmost pixel.
 --
 -- The glyphs are font8x8_basic by Daniel Hepper
@@ -14,7 +14,7 @@ use ieee.std_logic_1164.all;
 package font8x8_pkg is
 
    constant FONT_FIRST : natural := 32;
-   constant FONT_LAST  : natural := 95;
+   constant FONT_LAST  : natural := 126;
 
    type font_t is array (0 to (FONT_LAST - FONT_FIRST + 1) * 8 - 1) of std_logic_vector(7 downto 0);
 
@@ -82,7 +82,38 @@ package font8x8_pkg is
       x"03", x"06", x"0C", x"18", x"30", x"60", x"40", x"00",   -- '\\'
       x"1E", x"18", x"18", x"18", x"18", x"18", x"1E", x"00",   -- ']'
       x"08", x"1C", x"36", x"63", x"00", x"00", x"00", x"00",   -- '^'
-      x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"FF"    -- '_'
+      x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"FF",   -- '_'
+      x"0C", x"0C", x"18", x"00", x"00", x"00", x"00", x"00",   -- '`'
+      x"00", x"00", x"1E", x"30", x"3E", x"33", x"6E", x"00",   -- 'a'
+      x"07", x"06", x"06", x"3E", x"66", x"66", x"3B", x"00",   -- 'b'
+      x"00", x"00", x"1E", x"33", x"03", x"33", x"1E", x"00",   -- 'c'
+      x"38", x"30", x"30", x"3E", x"33", x"33", x"6E", x"00",   -- 'd'
+      x"00", x"00", x"1E", x"33", x"3F", x"03", x"1E", x"00",   -- 'e'
+      x"1C", x"36", x"06", x"0F", x"06", x"06", x"0F", x"00",   -- 'f'
+      x"00", x"00", x"6E", x"33", x"33", x"3E", x"30", x"1F",   -- 'g'
+      x"07", x"06", x"36", x"6E", x"66", x"66", x"67", x"00",   -- 'h'
+      x"0C", x"00", x"0E", x"0C", x"0C", x"0C", x"1E", x"00",   -- 'i'
+      x"30", x"00", x"30", x"30", x"30", x"33", x"33", x"1E",   -- 'j'
+      x"07", x"06", x"66", x"36", x"1E", x"36", x"67", x"00",   -- 'k'
+      x"0E", x"0C", x"0C", x"0C", x"0C", x"0C", x"1E", x"00",   -- 'l'
+      x"00", x"00", x"33", x"7F", x"7F", x"6B", x"63", x"00",   -- 'm'
+      x"00", x"00", x"1F", x"33", x"33", x"33", x"33", x"00",   -- 'n'
+      x"00", x"00", x"1E", x"33", x"33", x"33", x"1E", x"00",   -- 'o'
+      x"00", x"00", x"3B", x"66", x"66", x"3E", x"06", x"0F",   -- 'p'
+      x"00", x"00", x"6E", x"33", x"33", x"3E", x"30", x"78",   -- 'q'
+      x"00", x"00", x"3B", x"6E", x"66", x"06", x"0F", x"00",   -- 'r'
+      x"00", x"00", x"3E", x"03", x"1E", x"30", x"1F", x"00",   -- 's'
+      x"08", x"0C", x"3E", x"0C", x"0C", x"2C", x"18", x"00",   -- 't'
+      x"00", x"00", x"33", x"33", x"33", x"33", x"6E", x"00",   -- 'u'
+      x"00", x"00", x"33", x"33", x"33", x"1E", x"0C", x"00",   -- 'v'
+      x"00", x"00", x"63", x"6B", x"7F", x"7F", x"36", x"00",   -- 'w'
+      x"00", x"00", x"63", x"36", x"1C", x"36", x"63", x"00",   -- 'x'
+      x"00", x"00", x"33", x"33", x"33", x"3E", x"30", x"1F",   -- 'y'
+      x"00", x"00", x"3F", x"19", x"0C", x"26", x"3F", x"00",   -- 'z'
+      x"38", x"0C", x"0C", x"07", x"0C", x"0C", x"38", x"00",   -- '{'
+      x"18", x"18", x"18", x"00", x"18", x"18", x"18", x"00",   -- '|'
+      x"07", x"0C", x"0C", x"38", x"0C", x"0C", x"07", x"00",   -- '}'
+      x"6E", x"3B", x"00", x"00", x"00", x"00", x"00", x"00"    -- '~'
    );
 
 end package;

@@ -1,7 +1,15 @@
 -- StalePixels FPGA Framework: Kitchen Sink
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- Test picture at 15 kHz arcade timing, a tone, and every input on screen.
+--
+-- Each of these files is an example of one part of the shell, and works
+-- without the others. Its header says how to use it in another core and how
+-- to remove it from this one:
+--
+--   sram_test.vhd      the SRAM port
+--   mouse_pointer.vhd  the mouse port
+--   typed_text.vhd     the keyboard's event view, with the printed symbols
 --
 -- clk(0) runs at 24 MHz (see core.ini). ce_pix pulses every fourth clock,
 -- so pixels run at 6 MHz.
@@ -25,14 +33,21 @@
 --                 bits of the channel.
 --   edges         a white line on the outermost pixels, with a black line
 --                 just inside it
+--   on top        the mouse pointer, when there is a mouse
 --
 -- Input panel, one character in from the left edge; anything pressed shows
 -- black on green:
 --   line 0, 1   joystick_0 and joystick_1, one letter per bit from bit 0:
 --               R L D U B C A S Y Z X M (S = Start, M = Mode)
---   lines 2-9   left: the matrix view, one row per line, seven keys a row;
---               right: the last eight ps2_key events, newest at the top:
+--   lines 2-9   right: the last eight ps2_key events, newest at the top:
 --               E0 when extended, the code in hex, DN or UP
+--   line 2      left: the SRAM test. SRAM TESTING, then SRAM NONE, or the
+--               size and PASS, or the size and ERRORS with the number of
+--               wrong words in hex (FFFF for that many or more)
+--   line 3      left: MOUSE NONE, or MOUSE and its buttons, L M R
+--   line 4      left: KEY and the name of the last key pressed, when it has
+--               no character
+--   line 5      left: the text typed, with a cursor
 --   line 10     how many NMI presses have arrived (nmi_press), in hex;
 --               green while nmi_press is high. Then the shell's settings:
 --               SD card found (SD), FAT32 found (FAT), and the Next's
@@ -87,8 +102,8 @@ entity core_top is
       joystick_0 : in  std_logic_vector(31 downto 0);
       joystick_1 : in  std_logic_vector(31 downto 0);
       ps2_key    : in  std_logic_vector(10 downto 0);
-      keyb_row   : out std_logic_vector(7 downto 0);   -- matrix view: low = row selected
-      keyb_col   : in  std_logic_vector(6 downto 0);   -- low = key down in a selected row
+      keyb_row   : out std_logic_vector(7 downto 0);   -- matrix view: not in this build, and every core has the ports
+      keyb_col   : in  std_logic_vector(6 downto 0);   -- not read, so the tools warn about it
       nmi_press  : in  std_logic;
       settings   : in  std_logic_vector(4 downto 0);   -- scandoubler, 50_60hz, hdmisound, SD, FAT32
 
@@ -97,7 +112,23 @@ entity core_top is
       ioctl_addr     : in  std_logic_vector(26 downto 0);
       ioctl_dout     : in  std_logic_vector(7 downto 0);
       ioctl_wr       : in  std_logic;
-      ioctl_wait     : out std_logic
+      ioctl_wait     : out std_logic;
+
+      -- core.ini [sram], on clk(0)
+      sram_ready : in  std_logic;
+      sram_req   : out std_logic;
+      sram_we    : out std_logic;
+      sram_addr  : out std_logic_vector(20 downto 0);
+      sram_be    : out std_logic_vector(1 downto 0);
+      sram_din   : out std_logic_vector(15 downto 0);
+      sram_done  : in  std_logic;
+      sram_dout  : in  std_logic_vector(15 downto 0);
+
+      -- core.ini [input] mouse
+      ps2_b_clk_i   : in  std_logic;
+      ps2_b_dat_i   : in  std_logic;
+      ps2_b_clk_low : out std_logic;
+      ps2_b_dat_low : out std_logic
    );
 end entity;
 
@@ -158,28 +189,52 @@ architecture rtl of core_top is
    constant PANEL_TOP  : natural := 72;
    constant PANEL_ROWS : natural := 13;
 
-   type label_t is array (0 to 55) of string(1 to 3);
-   constant MATRIX_LABEL : label_t := (
-      "CAP", "Z  ", "X  ", "C  ", "V  ", "EXT", "UP ",
-      "A  ", "S  ", "D  ", "F  ", "G  ", "CL ", "GRP",
-      "Q  ", "W  ", "E  ", "R  ", "T  ", "TRU", "INV",
-      "1  ", "2  ", "3  ", "4  ", "5  ", "BRK", "EDT",
-      "0  ", "9  ", "8  ", "7  ", "6  ", ";  ", """  ",
-      "P  ", "O  ", "I  ", "U  ", "Y  ", ",  ", ".  ",
-      "ENT", "L  ", "K  ", "J  ", "H  ", "DEL", "RGT",
-      "SPC", "SYM", "M  ", "N  ", "B  ", "LFT", "DWN"
-   );
    constant JOY_NAME   : string(1 to 4) := "JOY0";
    constant JOY_LABEL  : string(1 to 12) := "RLDUBCASYZXM";
    constant NMI_TEXT   : string(1 to 12) := "NMI PRESSES ";
    constant SET_TEXT   : string(1 to 24) := "SD0 FAT0 DBL0 60HZ0 SND0";
    constant LOAD_TEXT  : string(1 to 25) := "LD I00 N0000 S0000 R0000 ";
    constant DIP_TEXT   : string(1 to 4) := "DIP ";
+   constant KEY_TEXT   : string(1 to 4) := "KEY ";
+
+   constant LEFT_COLUMNS : natural := 28;   -- the panel left of the events
+   subtype left_t is string(1 to LEFT_COLUMNS);
+   constant SRAM_TESTING : left_t := "SRAM TESTING                ";
+   constant SRAM_NONE    : left_t := "SRAM NONE                   ";
+   constant SRAM_PASS    : left_t := "SRAM 0 MB PASS              ";
+   constant SRAM_ERRORS  : left_t := "SRAM 0 MB ERRORS 0000       ";
+   constant MOUSE_NONE   : left_t := "MOUSE NONE                  ";
+   constant MOUSE_THERE  : left_t := "MOUSE L M R                 ";
+
+   -- the example parts' results. The initial values are what shows when a
+   -- part's instance is not there.
+   signal sram_busy    : std_logic := '0';
+   signal sram_mb      : natural range 0 to 4 := 0;
+   signal sram_wrong   : std_logic_vector(15 downto 0) := (others => '0');
+   signal mouse_ready  : std_logic := '0';
+   signal mouse_x      : natural range 0 to H_VISIBLE - 1 := 0;
+   signal mouse_y      : natural range 0 to V_VISIBLE - 1 := 0;
+   signal mouse_button : std_logic_vector(2 downto 0) := (others => '0');   -- middle, right, left
+   signal text_column  : natural range 0 to LEFT_COLUMNS - 1;
+   signal text_char    : natural range FONT_FIRST to FONT_LAST := 32;
+   signal name_pos     : natural range 0 to 8;
+   signal name_char    : natural range FONT_FIRST to FONT_LAST := 32;
+
+   -- the mouse pointer: X black, O white
+   type pointer_t is array (0 to 7) of string(1 to 8);
+   constant POINTER : pointer_t := (
+      "XXXXXXX ",
+      "XOOOOX  ",
+      "XOOOX   ",
+      "XOOOOX  ",
+      "XOXOOOX ",
+      "XX XOOOX",
+      "X   XOX ",
+      "     X  "
+   );
 
    type events_t is array (0 to 7) of std_logic_vector(9 downto 0);   -- down, key
 
-   signal krow       : natural range 0 to 7 := 0;
-   signal matrix     : std_logic_vector(55 downto 0) := (others => '0');
    signal toggle_d   : std_logic := '0';
    signal events     : events_t := (others => (others => '0'));
    signal event_count : natural range 0 to 8 := 0;   -- how many events have arrived, up to 8
@@ -267,20 +322,66 @@ begin
       end if;
    end process;
 
-   -- inputs: scan the matrix view one row a clock, keep the last eight
-   -- key events, count NMI presses
+   -- the example parts
+
+   sram : entity work.sram_test
+   port map (
+      i_clk        => clk_sys,
+      i_reset      => reset,
+      i_sram_ready => sram_ready,
+      o_sram_req   => sram_req,
+      o_sram_we    => sram_we,
+      o_sram_addr  => sram_addr,
+      o_sram_be    => sram_be,
+      o_sram_din   => sram_din,
+      i_sram_done  => sram_done,
+      i_sram_dout  => sram_dout,
+      o_busy       => sram_busy,
+      o_megabytes  => sram_mb,
+      o_errors     => sram_wrong
+   );
+
+   mouse : entity work.mouse_pointer
+   generic map (
+      CLOCK_HZ => CORE_CLOCK_HZ(0),
+      WIDTH    => H_VISIBLE,
+      HEIGHT   => V_VISIBLE
+   )
+   port map (
+      i_clk         => clk_sys,
+      i_ps2_clk     => ps2_b_clk_i,
+      i_ps2_dat     => ps2_b_dat_i,
+      o_ps2_clk_low => ps2_b_clk_low,
+      o_ps2_dat_low => ps2_b_dat_low,
+      o_ready       => mouse_ready,
+      o_x           => mouse_x,
+      o_y           => mouse_y,
+      o_buttons     => mouse_button
+   );
+
+   typed : entity work.typed_text
+   generic map (
+      COLUMNS => LEFT_COLUMNS
+   )
+   port map (
+      i_clk       => clk_sys,
+      i_ps2_key   => ps2_key,
+      i_column    => text_column,
+      o_char      => text_char,
+      i_name_pos  => name_pos,
+      o_name_char => name_char
+   );
+
+   -- the panel starts one character in from the left edge, and the key's name
+   -- after KEY_TEXT
+   text_column <= (hcount / 8 + 63) mod 64 when hcount >= 8 and hcount < (LEFT_COLUMNS + 1) * 8 else 0;
+   name_pos    <= text_column - 4 when text_column >= 4 and text_column <= 12 else 0;
+
+   -- inputs: keep the last eight key events, count NMI presses
 
    process (clk_sys)
    begin
       if rising_edge(clk_sys) then
-         -- keyb_col answers the row keyb_row selects now
-         krow <= (krow + 1) mod 8;
-         for r in 0 to 7 loop
-            if krow = r then
-               matrix(r * 7 + 6 downto r * 7) <= not keyb_col;
-            end if;
-         end loop;
-
          toggle_d <= ps2_key(10);
          if ps2_key(10) /= toggle_d then
             for i in 7 downto 1 loop
@@ -299,9 +400,7 @@ begin
       end if;
    end process;
 
-   gen_rows : for r in 0 to 7 generate
-      keyb_row(r) <= '0' when krow = r else '1';
-   end generate;
+   keyb_row <= (others => '1');
 
    -- panel text for the pixel the next ce_pix sends: the character and
    -- whether it shows pressed (ce_div 1), then its font row (ce_div 2)
@@ -312,7 +411,7 @@ begin
       variable hl     : std_logic;
       variable joy    : std_logic_vector(31 downto 0);
       variable e      : std_logic_vector(9 downto 0);
-      variable cell   : natural range 0 to 7;
+      variable left   : left_t;
       variable pos    : natural range 0 to 39;
    begin
       if rising_edge(clk_sys) then
@@ -344,12 +443,49 @@ begin
                end if;
             elsif tr - PANEL_TOP / 8 <= 9 then
                tr := tr - PANEL_TOP / 8;
-               if tc < 28 then
-                  cell := tc / 4;
-                  if tc mod 4 < 3 then
-                     code := character'pos(MATRIX_LABEL((tr - 2) * 7 + cell)(tc mod 4 + 1));
-                  end if;
-                  hl := matrix((tr - 2) * 7 + cell);
+               if tc < LEFT_COLUMNS then
+                  case tr is
+                     when 2 =>
+                        if sram_busy = '1' then
+                           left := SRAM_TESTING;
+                        elsif sram_mb = 0 then
+                           left := SRAM_NONE;
+                        elsif unsigned(sram_wrong) = 0 then
+                           left := SRAM_PASS;
+                        else
+                           left := SRAM_ERRORS;
+                        end if;
+                        code := character'pos(left(tc + 1));
+                        if sram_busy = '0' and sram_mb /= 0 then
+                           if tc = 5 then
+                              code := 48 + sram_mb;
+                           elsif tc >= 17 and tc < 21 and unsigned(sram_wrong) /= 0 then
+                              code := hex(std_logic_vector(shift_right(unsigned(sram_wrong), (20 - tc) * 4)(3 downto 0)));
+                           end if;
+                        end if;
+                     when 3 =>
+                        if mouse_ready = '1' then
+                           left := MOUSE_THERE;
+                        else
+                           left := MOUSE_NONE;
+                        end if;
+                        code := character'pos(left(tc + 1));
+                        case tc is
+                           when 6  => hl := mouse_button(0);
+                           when 8  => hl := mouse_button(2);
+                           when 10 => hl := mouse_button(1);
+                           when others => null;
+                        end case;
+                     when 4 =>
+                        if tc < 4 then
+                           code := character'pos(KEY_TEXT(tc + 1));
+                        elsif tc < 13 then
+                           code := name_char;
+                        end if;
+                     when 5 =>
+                        code := text_char;
+                     when others => null;
+                  end case;
                elsif tc >= 29 and tc < 37 then
                   e := events(tr - 2);
                   if tr - 2 < event_count then
@@ -546,6 +682,16 @@ begin
                rgb := "000" & "000" & step;
             else
                rgb := step & step & step;
+            end if;
+
+            -- the pointer's top left pixel is the mouse's position
+            if mouse_ready = '1' and hcount >= mouse_x and hcount < mouse_x + 8
+               and vcount >= mouse_y and vcount < mouse_y + 8 then
+               case POINTER(vcount - mouse_y)(hcount - mouse_x + 1) is
+                  when 'X'    => rgb := "000000000";
+                  when 'O'    => rgb := "111111111";
+                  when others => null;
+               end case;
             end if;
 
             r3 <= rgb(8 downto 6);

@@ -2,7 +2,7 @@
 
 StalePixels FPGA Framework: a common starting project for cores on the ZX Spectrum Next boards.
 
-The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. Kitchen Sink is the test core that uses every part of the shell, and the template to start a new core from.
+The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. Kitchen Sink is the test core that uses the parts of the shell, except the SD card for the core and the `matrix` keyboard view, and the template to start a new core from.
 
 | Board | FPGA | Toolchain | Bitstream |
 |---|---|---|---|
@@ -112,7 +112,7 @@ A core can also leave out VGA or HDMI (Video), and have the matrix keyboard type
    `core_top` then has `sram_ready` to `sram_dout` from The core interface, and drives them on `clk(1)`, the second clock listed.
 5. Prepare and build as in Building a core, with the new folder in place of `cores/kitchensink`.
 
-The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg` and `shell.cfg`. Game files come from `shelltool.py ncr`.
+The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg`, `shell.cfg` and `NOTICES.TXT`. Game files come from `shelltool.py ncr`.
 
 ## Building a core
 
@@ -136,7 +136,7 @@ When timing is not met, or a clock is over a limit of the part, the script says 
 
 The Issue 2 build runs ISE in a second process, `project.tcl`, because `xtclsh` can crash as it exits after a good build. `build.tcl` goes by the files that ISE leaves.
 
-The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg` and `shell.cfg` that the tool writes there. The folder's contents go in the core's folder on the SD card, `/machines/<dir>/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
+The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg`, `shell.cfg` and `NOTICES.TXT` that the tool writes there. The folder's contents go in the core's folder on the SD card, `/machines/<dir>/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
 
 ## The preprocessing tool
 
@@ -159,6 +159,7 @@ The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg` and
 It also writes into `<core-dir>/build/out/`:
 
 - `shell.cfg`, the shell's config file for the core's folder on the SD card (see HUD);
+- `NOTICES.TXT`, the licence notices that go with the bitstream (see Licence);
 - `core.cfg`, the Next firmware's file: `name=` and the information keys `maker=`, `year=`, `copyright=`, `licence=` and `author=` from `[core]`, each only when set, then the lines of `[core] firmware`.
 
 Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error. So does a clock above the limit of the board's clock buffers (Hardware and tool limits).
@@ -729,15 +730,30 @@ Kitchen Sink draws a test picture at 15 kHz arcade timing: a 6 MHz pixel clock, 
 - Under the bars, a white block, 8 pixels high, that starts at the left edge after a reset and moves one pixel per frame. It stops at the right edge, about 5 seconds after a reset.
 - The input panel, with anything pressed in black on green:
   - `JOY0` and `JOY1`: one letter per bit of `joystick_0` and `joystick_1` (R L D U B C A S Y Z X M, S for Start and M for Mode), then the whole value in hex.
-  - The matrix view, the Next's rows and columns as the keys' names, and beside it the last eight `ps2_key` events, newest at the top: E0 for an extended key, the code in hex, DN or UP.
+  - `SRAM`: the test of the SRAM port. `TESTING`, then the size found and `PASS`, or the size and `ERRORS` with the number of wrong words in hex. `NONE` when the sockets are empty.
+  - `MOUSE`: the buttons, L M R, or `NONE` until a mouse answers.
+  - `KEY`: the name of the last key pressed, when it has no character, such as `F1`, `CTRL` or `UP`.
+  - Under it, the text typed on either keyboard, with a cursor. Backspace takes a character back and Enter empties the line.
+  - Beside these, the last eight `ps2_key` events, newest at the top: E0 for an extended key, the code in hex, DN or UP.
   - `NMI PRESSES`: how many `nmi_press` pulses have arrived, green while one is high.
   - Beside it, `settings`: `SD` and `FAT` show whether the SD card and its FAT32 file system were found, and `DBL`, `60HZ` and `SND` the `scandoubler`, `50_60hz` and `hdmisound` values.
   - `LD`: the download port. `I` is the last `ioctl_index`, `N` the bytes received since the last reset and `S` their sum. `R` is the sum of the whole 2 KB load RAM and the six bytes after it are the RAM's first bytes, both read back from the RAM after each download. All in hex. Downloads with index 254 do not count here.
   - `DIP`: the DIP switch bytes 0 to 7, in hex, as the last index 254 download left them.
 - Four ramps along the bottom: red, green, blue and grey, each in eight steps, one for each RGB333 level.
 - A white line on the outermost pixels, with a black line just inside it.
+- The mouse pointer on top of everything, when there is a mouse.
 
-Kitchen Sink builds with all three keyboard views and `nmi = core`. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
+Three files in `cores/kitchensink/rtl/` are examples to copy, one for each part. Each works without the others, and its header says how to use it in another core and how to remove it from this one.
+
+| File | `core.ini` | Shows how to |
+|---|---|---|
+| `sram_test.vhd` | `[sram] clock = sys` | make requests on the SRAM port with no gap, match each answer to its request, and use the byte enables |
+| `mouse_pointer.vhd` | `[input] mouse = yes` | start a PS/2 mouse, also one that is plugged in later, and read its packets |
+| `typed_text.vhd` | `[input] symbols = yes`, with the `event` view | turn key events into characters and key names |
+
+The SRAM test overwrites the whole SRAM after every reset.
+
+Kitchen Sink builds with the `event` and `pad` views, `symbols = yes` and `nmi = core`. It does not show the `matrix` view, which `symbols = yes` excludes, or use the SD card for the core, which the game list excludes. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
 
 Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, except with index 254, whose bytes 0 to 7 are its DIP switch bytes. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what lines `LD` and `DIP` show after each one: two that load, with test DIP switches, and one with a changed byte, which shows `CRC error`.
 
@@ -772,6 +788,7 @@ These hold for every core on these boards. Each says why, and what to do.
 - **ISE cannot find the pad of an inferred bidirectional buffer that is never driven.** Use an explicit `IOBUF` for a pin that is only read.
 - **`xtclsh` can crash as it exits after a good build.** Judge a build by its files, as `build.tcl` does.
 - **ISE takes a memory that is read without a clock only in a plain form:** the write in a clocked process of its own, and the read as an assignment outside it. A read inside a clocked process, into a variable, makes ISE build the memory from registers, `ram_style` or not. Only a note in the synthesis report says so (`Xst:3019`).
+- **ISE loses a signal that only `character'pos(...)` reads.** It ties the signal to its initial value, so the build succeeds and the core is wrong. The warning is `Xst:2935`, "tied to its initial value". Read the signal once outside the `character'pos` as well, in a comparison for example.
 
 ### Vivado, Issue 4 and 5
 
@@ -856,4 +873,4 @@ These parts have other notices, and they do not limit the licence of a core eith
 - the pin assignments in `shell/boards/issue2/shell_issue2.ucf`: the BSD-type notice of their authors, in the file;
 - the HUD font in `firmware/font.c`, which is also in `shell_mcu_program_pkg.vhd`: the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
 
-The BSD and ISC notices go with every release of a bitstream, for example in a text file beside it.
+The BSD and ISC notices go with every release of a bitstream. The tool writes them to `NOTICES.TXT` in `build/out/`, with the licence of the shell and the `licence` that `core.ini` gives. Keep that file beside the bitstream. A core that uses files of other people adds their notices itself.
