@@ -6,6 +6,7 @@
 # Makes the project <core-dir>/build/issue2/issue2.xise, runs it to a
 # bitstream, and copies the bitstream to <core-dir>/build/out/: core.bit with
 # VGA and HDMI, core-vga.bit with VGA alone, core-hdmi.bit with HDMI alone.
+# Each has "-direct" before ".bit" in a build with [video] timing = direct.
 # The project stays there and opens in ISE Project Navigator.
 #
 # When timing is not met, or a clock is over a limit of the part, the bitstream is copied and the script ends with an
@@ -24,6 +25,7 @@ if {![has_part hdmi]} {
 } else {
    set bit_name core.bit
 }
+set bit_name [bitstream_name $bit_name]
 
 set proj_dir $core_dir/build/issue2
 file delete -force $proj_dir

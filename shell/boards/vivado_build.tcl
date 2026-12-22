@@ -5,7 +5,8 @@
 # issue5/build.tcl after they set board, part, bit_name and board_files.
 #
 # Makes the project <core-dir>/build/<board>/<board>.xpr, runs it to a
-# bitstream, and copies the bitstream to <core-dir>/build/out/<bit_name>.
+# bitstream, and copies the bitstream to <core-dir>/build/out/<bit_name>, with
+# "-direct" before ".bit" in a build with [video] timing = direct.
 # The project stays there and opens in the Vivado GUI.
 #
 # When timing is not met, or a clock is over a limit of the part (a pulse
@@ -15,6 +16,7 @@
 set core_dir  [file normalize [lindex $argv 0]]
 set shell_dir [file normalize [file join [file dirname [info script]] ..]]
 source [file join $shell_dir boards shell_files.tcl]
+set bit_name [bitstream_name $bit_name]
 
 set proj_dir $core_dir/build/$board
 file delete -force $proj_dir

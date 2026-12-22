@@ -83,7 +83,7 @@ MAX_ERROR = 0.001
 # frame waits for the core frame for the difference.
 MAX_HDMI_ERROR = 0.0001
 
-# On the Spartan-6 the HDMI pixel clock runs this far behind the serialiser
+# On the Spartan-6 the HDMI or DVI pixel clock runs this far behind the serialiser
 # clock, so the encoder-to-serialiser path has hold margin.
 HDMI_PIXEL_DELAY_NS = 0.5
 
@@ -145,6 +145,15 @@ NCR_HEADER_MAX = 512
 HDMI_AUDIO_HZ = 48000
 HDMI_AUDIO_N_REF = 128 * HDMI_AUDIO_HZ // 1000
 HDMI_AUDIO_CTS_MAX = 2 ** 20 - 1
+
+# How the picture reaches VGA and the HDMI pins, [video] timing:
+#   adapted  VGA through the scan doubler, HDMI in a CEA-861 mode
+#   direct   both with the core's own timing, DVI coding on the HDMI pins
+VIDEO_TIMINGS = ("adapted", "direct")
+
+# A DVI receiver locks to clocks from this rate up (DVI 1.0 section 3.3.1), and
+# HDMI has the same limit (HDMI 1.4 section 6.4).
+TMDS_MIN_HZ = 25_000_000
 
 # HDMI line buffer: lines held, and the line widths it can have, in pixels.
 # A core gets the smallest that holds its visible line.
@@ -255,17 +264,28 @@ def read_core(core_dir, overlays):
     if not clocks:
         raise ToolError(f"{path}: [clocks] lists no clocks")
     video = dict(pixel_rate=ini_number(path, ini, "video", "pixel_rate") * 1e6)
-    for key in ("h_total", "v_total", "h_visible", "v_visible"):
-        video[key] = ini_number(path, ini, "video", key, int)
-    if video["h_visible"] > video["h_total"] or video["v_visible"] > video["v_total"]:
-        raise ToolError(f"{path}: [video] visible size is larger than the total")
+    video["direct"] = ini_choice(path, ini, "video", "timing", "adapted",
+                                 VIDEO_TIMINGS) == "direct"
+    if not video["direct"]:
+        for key in ("h_total", "v_total", "h_visible", "v_visible"):
+            video[key] = ini_number(path, ini, "video", key, int)
+        if video["h_visible"] > video["h_total"] or video["v_visible"] > video["v_total"]:
+            raise ToolError(f"{path}: [video] visible size is larger than the total")
     for key in ("vga", "hdmi"):
         video[key] = ini_choice(path, ini, "video", key, "yes") == "yes"
     if not video["vga"] and not video["hdmi"]:
         raise ToolError(f"{path}: [video] vga and hdmi are both no: a core needs one")
+    if video["direct"] and video["hdmi"] and video["pixel_rate"] < TMDS_MIN_HZ:
+        raise ToolError(f"{path}: [video] timing = direct with pixel_rate = "
+                        f"{video['pixel_rate'] / 1e6:g}: DVI needs {TMDS_MIN_HZ / 1e6:g} MHz "
+                        f"or more. Set hdmi = no, or timing = adapted")
     audio = dict(rate=ini_number(path, ini, "audio", "sample_rate", int))
     audio["converter"] = ini_choice(path, ini, "audio", "converter", "no") == "yes"
     audio["hdmi"] = ini_choice(path, ini, "audio", "hdmi", "no") == "yes" and video["hdmi"]
+    if video["direct"] and audio["hdmi"]:
+        raise ToolError(f"{path}: [video] timing = direct and [audio] hdmi = yes: direct "
+                        f"sends DVI, which has no audio. Set [audio] hdmi = no, or "
+                        f"timing = adapted")
     # Only HDMI audio needs samples at a rate: the shell then takes the
     # core's samples once every this many clk(0) clocks
     period = clocks[0][1] / audio["rate"]
@@ -325,7 +345,7 @@ def read_core(core_dir, overlays):
             raise ToolError(f"{path}: [core] firmware '{line}': the SRAM page must be 0 to "
                             f"{FIRMWARE_PAGE_MAX}, the ones above do not keep their "
                             f"contents while the core loads")
-    if video["h_visible"] < HUD_W or video["v_visible"] < HUD_H:
+    if not video["direct"] and (video["h_visible"] < HUD_W or video["v_visible"] < HUD_H):
         raise ToolError(f"{path}: [video] the visible picture is smaller than the "
                         f"{HUD_W} x {HUD_H} HUD")
     return clocks, video, audio, inputs, files, core, parts
@@ -580,9 +600,20 @@ def solve_audio_ncts(pix_hz):
     return dict(n=n, cts=cts, fs=pix_hz * n / (128 * cts))
 
 
+def plan_direct(video, ce_period):
+    """The core's own timing: the shell needs its pixel rate and nothing else."""
+    if abs(ce_period - round(ce_period)) > 1e-9 or round(ce_period) < 1:
+        raise ToolError("[video] pixel_rate must divide the first clock by a whole "
+                        "number: ce_pix pulses once every that many clocks")
+    return dict(direct=True, vga=video["vga"], hdmi=video["hdmi"], ce_period=round(ce_period),
+                target_hz=video["pixel_rate"], vic=0)
+
+
 def plan_video(video, clk0_hz):
     """HDMI mode, scaling and frame lock for the core's video timing."""
     ce_period = clk0_hz / video["pixel_rate"]
+    if video["direct"]:
+        return plan_direct(video, ce_period)
     if abs(ce_period - round(ce_period)) > 1e-9 or round(ce_period) < 2:
         raise ToolError("[video] pixel_rate must divide the first clock by a whole "
                         "number of 2 or more: ce_pix pulses once every that many "
@@ -592,7 +623,7 @@ def plan_video(video, clk0_hz):
     h, v = HDMI_MODES[mode]["h"], HDMI_MODES[mode]["v"]
     h_total, v_total = sum(h), sum(v)
     width, lines = video["h_visible"], video["v_visible"]
-    plan = dict(mode=mode, h=h, v=v, h_total=h_total, v_total=v_total,
+    plan = dict(direct=False, mode=mode, h=h, v=v, h_total=h_total, v_total=v_total,
                 vic=HDMI_MODES[mode]["vic"], vga=video["vga"], hdmi=video["hdmi"],
                 ce_period=round(ce_period), frame_hz=frame_hz,
                 target_hz=h_total * v_total * frame_hz, width=width, lines=lines)
@@ -762,27 +793,41 @@ def check_bufg(name, board, clocks):
 def plan_board(name, board, clocks, vplan):
     """Map core and shell clocks onto PLL outputs, sharing equal ones, and
     choose the HDMI clock chain fed from one more output, when the core has
-    HDMI."""
+    HDMI. The core's own timing needs no chain: its pixel clock and the
+    serialiser's are outputs of this PLL too, in step with the core's clocks."""
     wanted = [(f"core {n}", hz, 0.0) for n, hz in clocks]
     wanted.append(("shell", SHELL_CLOCK_HZ, 0.0))
     if board["vga_dac"] and vplan["vga"]:
         wanted.append(("vga dac", clocks[0][1], VGA_DAC_DELAY_NS))
+    feed = vplan["hdmi"] and not vplan["direct"]
+    if vplan["direct"] and vplan["hdmi"]:
+        pix = round(vplan["target_hz"])
+        wanted.append(("dvi pixel", pix, 0.0))
+        if board["family"] == "spartan6":
+            # the pixel clock can be one of the core's, so the serialiser's
+            # is the one that moves: HDMI_PIXEL_DELAY_NS early
+            period = 1e9 / (5 * pix)
+            early = HDMI_PIXEL_DELAY_NS % period
+            wanted += [("tmds", 5 * pix, period - early),
+                       ("tmds 180", 5 * pix, (1.5 * period - early) % period)]
+        else:
+            wanted.append(("tmds", 5 * pix, 0.0))
     requests, use = [], []
     for label, hz, delay in wanted:
         key = (hz, delay)
         if key not in requests:
             requests.append(key)
         use.append((label, requests.index(key)))
-    if len(requests) + vplan["hdmi"] > PLL_OUTPUTS:
+    if len(requests) + feed > PLL_OUTPUTS:
         raise ToolError(f"{name}: {len(requests)} different clocks"
-                        f"{' and the HDMI feed' if vplan['hdmi'] else ''}, a PLL has "
+                        f"{' and the HDMI feed' if feed else ''}, a PLL has "
                         f"{PLL_OUTPUTS} outputs")
     mult, div, outs = solve_pll(board, requests)
     vco = INPUT_HZ / div * mult
     check_bufg(name, board, [(label, outs[i][1]) for label, i in use])
-    if not vplan["hdmi"]:
+    if not feed:
         # the packages still need values for a design that uses none of them
-        hdmi = dict(on=False, pix=vplan["target_hz"], **solve_audio_ncts(vplan["target_hz"]))
+        hdmi = dict(on=False, dvi=vplan["hdmi"], pix=vplan["target_hz"], **solve_audio_ncts(vplan["target_hz"]))
         return dict(mult=mult, div=div, vco=vco, outs=outs, use=use, hdmi=hdmi)
     if board["family"] == "spartan6":
         hdmi = solve_hdmi_spartan6(board, vco, vplan["target_hz"])
@@ -979,7 +1024,7 @@ def vhdl_clocks(name, board, plan, ncore, src):
     lines = [HEADER.format(src=src)]
     lines.append(f"""\
 -- Clock module for {name}: a {prim} from the 50 MHz board clock for the
-{'-- core and shell clocks, and an HDMI clock chain fed from one of its outputs.' if hdmi["on"] else '-- core and shell clocks. No HDMI in this build.'}
+{'-- core and shell clocks, and an HDMI clock chain fed from one of its outputs.' if hdmi["on"] else '-- core, shell and DVI clocks.' if hdmi["dvi"] else '-- core and shell clocks. No HDMI in this build.'}
 --""")
     for label, idx in use:
         odiv, actual, phase = outs[idx]
@@ -1093,6 +1138,14 @@ begin
         dac = f"clkbuf({out_of['vga dac']})" if "vga dac" in out_of else "'0'"
         lines.append(f"   clk_vga_dac_o <= {dac};")
     lines.append("   locked_o <= locked;")
+    if not hdmi["on"] and hdmi["dvi"]:
+        lines.append(f"""
+   clk_hdmi_o <= clkbuf({out_of['dvi pixel']});
+   clk_tmds_o <= clkbuf({out_of['tmds']});""")
+        if s6:
+            lines.append(f"   clk_tmds_n_o <= clkbuf({out_of['tmds 180']});")
+        lines.append("\nend architecture;\n")
+        return "\n".join(lines)
     if not hdmi["on"]:
         lines.append("""
    -- no HDMI in this build
@@ -1290,11 +1343,23 @@ end package;
 
 
 def vhdl_video_pkg(vp, src):
-    h, v = vp["h"], vp["v"]
-    return f"""{HEADER.format(src=src)}
+    if vp["direct"]:
+        # shell_vga and the HDMI line buffers are not in the build, but the
+        # synthesis tools read their files
+        vp = dict(vp, h=HDMI_MODES["480p"]["h"], v=HDMI_MODES["480p"]["v"], width=1, lines=1,
+                  x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0, wait_line=1,
+                  frame_line=0, vic=1)
+        title = """\
+-- The outputs carry the core's own timing: this build uses nothing in this
+-- package."""
+    else:
+        title = f"""\
 -- HDMI {vp['mode']} for a core frame of {vp['frame_hz']:.6f} Hz: the core's
 -- {vp['width']} x {vp['lines']} visible pixels, each line shown {vp['scale']} times from
--- HDMI line {vp['offset']}. HDMI counters start at the first active pixel.
+-- HDMI line {vp['offset']}. HDMI counters start at the first active pixel."""
+    h, v = vp["h"], vp["v"]
+    return f"""{HEADER.format(src=src)}
+{title}
 
 package shell_video_pkg is
    constant HDMI_H_ACTIVE     : natural := {h[0]};
@@ -1332,15 +1397,18 @@ end package;
 def vhdl_hud_pkg(video, core, src):
     name = core["dir"].upper().ljust(8)
     bits = "".join(f"{ord(c):08b}" for c in reversed(name))
+    # with the core's own timing, the HUD finds its place itself
+    place = "" if video["direct"] else f"""\
+   -- the HUD's top left pixel in the core's visible picture
+   constant HUD_X0   : natural := {(video['h_visible'] - HUD_W) // 2};
+   constant HUD_Y0   : natural := {(video['v_visible'] - HUD_H) // 2};
+"""
     return f"""{HEADER.format(src=src)}
 library ieee;
 use ieee.std_logic_1164.all;
 
 package shell_hud_pkg is
-   -- the HUD's top left pixel in the core's visible picture
-   constant HUD_X0   : natural := {(video['h_visible'] - HUD_W) // 2};
-   constant HUD_Y0   : natural := {(video['v_visible'] - HUD_H) // 2};
-   -- the core's folder /machines/<dir>/ on the SD card, as a FAT short name
+{place}   -- the core's folder /machines/<dir>/ on the SD card, as a FAT short name
    -- padded with spaces, character 0 in bits 7..0: "{name}"
    constant CORE_DIR : std_logic_vector(63 downto 0) := "{bits}";
 end package;
@@ -1354,6 +1422,9 @@ package shell_parts_pkg is
    -- the parts in this build; one that is off is not built
    constant VGA_OUT    : boolean := {flag(vp["vga"])};
    constant HDMI_OUT   : boolean := {flag(vp["hdmi"])};
+   -- true: both outputs carry the core's own timing. false: VGA has the scan
+   -- doubler, and HDMI the line buffers and a CEA-861 mode
+   constant VIDEO_DIRECT : boolean := {flag(vp["direct"])};
    -- the SRAM port, on clk(SRAM_CLOCK)
    constant SRAM_PORT  : boolean := {flag(parts["sram"] is not None)};
    constant SRAM_CLOCK : natural := {parts["sram"] or 0};
@@ -1474,6 +1545,7 @@ begin
 def build_settings(vp, inputs, core, parts):
     """build.txt, for the board build scripts: one key and value a line."""
     on = [name for name, flag in (("vga", vp["vga"]), ("hdmi", vp["hdmi"]),
+                                  ("direct", vp["direct"]),
                                   ("sram", parts["sram"] is not None), ("sd", parts["sd"]),
                                   ("mouse", inputs["mouse"])) if flag]
     lines = [f"part {name}" for name in on]
@@ -1504,8 +1576,10 @@ def prepare(core_dir, overlays):
     (out / "shell.cfg").write_bytes(shell_cfg(core))
     (out / "core.cfg").write_text(core_cfg(core))
     (out / "NOTICES.TXT").write_text(notices(core))
-    frame_pixels = vplan["h_total"] * vplan["v_total"]
-    report = [f"video: core frame {vplan['frame_hz']:.6f} Hz, no HDMI"
+    report = [f"video: the core's own timing, pixel clock {vplan['target_hz'] / 1e6:g} MHz, "
+              + ("DVI" if vplan["hdmi"] else "no DVI")
+              if vplan["direct"] else
+              f"video: core frame {vplan['frame_hz']:.6f} Hz, no HDMI"
               if not vplan["hdmi"] else
               f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "
               f"{vplan['width']} x {vplan['lines']} shown {vplan['scale']}x from line "
@@ -1536,6 +1610,7 @@ def prepare(core_dir, overlays):
                 report.append(f"  MMCME2_BASE divide {hdmi['mmcm_d']} multiply "
                               f"{hdmi['mmcm_mult']:g}, VCO {hdmi['mmcm_vco'] / 1e6:.3f} MHz, "
                               f"serialiser divide {hdmi['tmds_div']}")
+            frame_pixels = vplan["h_total"] * vplan["v_total"]
             refresh = hdmi["pix"] / frame_pixels
             report.append(f"  hdmi pixel {hdmi['pix'] / 1e6:.6f} MHz, "
                           f"{hdmi['err'] * 1e6:.1f} ppm fast: {refresh:.6f} Hz free-running, "

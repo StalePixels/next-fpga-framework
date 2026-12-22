@@ -26,6 +26,7 @@ set shell_files [list \
    $shell_dir/common/shell_hdmi_island.vhd \
    $shell_dir/common/shell_hdmi.vhd \
    $shell_dir/common/shell_hdmi_out.vhd \
+   $shell_dir/common/shell_dvi.vhd \
    $shell_dir/common/shell_audio.vhd \
    $shell_dir/common/shell_audio_dac.vhd \
    $shell_dir/common/shell_ps2_ports.vhd \
@@ -95,6 +96,11 @@ proc has_part {name} {
    return [expr {[lsearch -exact $parts $name] >= 0}]
 }
 
+# with the core's own timing, the HUD that takes its place from the picture
+if {[has_part direct]} {
+   regsub {shell_hud\.vhd} $shell_files {shell_hud_live.vhd} shell_files
+}
+
 set gen_files [list $gen_dir/core_build_pkg.vhd $gen_dir/shell_video_pkg.vhd \
    $gen_dir/shell_audio_pkg.vhd $gen_dir/shell_input_pkg.vhd $gen_dir/shell_hud_pkg.vhd \
    $gen_dir/shell_parts_pkg.vhd $gen_dir/$board/shell_sram_pkg.vhd \
@@ -115,6 +121,14 @@ proc part_constraints {} {
    return $out
 }
 set constraint_files [concat [part_constraints] [read_files $gen_dir/$board/constraints.txt]]
+
+# The bitstream's file name: "-direct" before .bit when the picture goes out
+# with the core's own timing, so that both kinds of build of a core can be in
+# one folder.
+proc bitstream_name {name} {
+   if {[has_part direct]} { return [file rootname $name]-direct.bit }
+   return $name
+}
 
 # Copies a bitstream, with the core's name in its header. The Next firmware
 # tells the cores in its flash apart by the design name there, and every core

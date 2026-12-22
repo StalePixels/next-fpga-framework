@@ -12,12 +12,16 @@
 -- i_clk_core(0). Each board top wraps this with its clock module, its ICAP
 -- reboot logic and its pins.
 --
+-- With VIDEO_DIRECT set, both outputs carry the core's own timing: no scan
+-- doubler and no line buffer. The syncs keep the levels the core gives
+-- them. The HDMI pins then carry DVI (shell_dvi), which has no audio.
+--
 -- The microcontroller (shell_mcu, on i_clk_shell) reads the Next's machine
 -- settings from the SD card on chip select 0 at start. The core gets them on
 -- its settings port: bit 0 scandoubler, bit 1 50_60hz, bit 2 hdmisound,
 -- bit 3 SD card found, bit 4 FAT32 found. Until the microcontroller has
 -- read them, and when it cannot, the three settings are 1. The VGA scan
--- doubler follows scandoubler, and hdmisound 0 mutes HDMI audio.
+-- doubler, where there is one, follows scandoubler, and hdmisound 0 mutes HDMI audio.
 --
 -- The microcontroller also runs the HUD (shell_hud), which mixes into the
 -- core's picture before the VGA and HDMI paths. While the HUD is open the
@@ -80,7 +84,8 @@ entity shell_main is
       o_shell_reset : out std_logic;   -- on i_clk_shell
       o_reboot      : out std_logic;   -- on i_clk_shell
 
-      -- VGA, on i_clk_core(0)
+      -- VGA, on i_clk_core(0). The syncs are active low, or have the core's
+      -- own levels with VIDEO_DIRECT.
       o_vga_r       : out std_logic_vector(2 downto 0);
       o_vga_g       : out std_logic_vector(2 downto 0);
       o_vga_b       : out std_logic_vector(2 downto 0);
@@ -664,7 +669,7 @@ begin
    -- VGA
    ------------------------------------------------------------------
 
-   gen_vga : if VGA_OUT generate
+   gen_vga : if VGA_OUT and not VIDEO_DIRECT generate
       vga : entity work.shell_vga
       port map (
          i_clk     => i_clk_core(0),
@@ -685,6 +690,28 @@ begin
       );
    end generate;
 
+   -- the core's own timing: its pixels and syncs, black while it blanks
+   gen_vga_direct : if VGA_OUT and VIDEO_DIRECT generate
+      process (i_clk_core(0))
+      begin
+         if rising_edge(i_clk_core(0)) then
+            if ce_pix = '1' then
+               if hblank = '1' or vblank = '1' then
+                  o_vga_r <= (others => '0');
+                  o_vga_g <= (others => '0');
+                  o_vga_b <= (others => '0');
+               else
+                  o_vga_r <= mix_r(7 downto 5);
+                  o_vga_g <= mix_g(7 downto 5);
+                  o_vga_b <= mix_b(7 downto 5);
+               end if;
+               o_vga_hsync_n <= hsync;
+               o_vga_vsync_n <= vsync;
+            end if;
+         end if;
+      end process;
+   end generate;
+
    -- no VGA: black, syncs at rest
    gen_no_vga : if not VGA_OUT generate
       o_vga_r       <= (others => '0');
@@ -698,7 +725,7 @@ begin
    -- HDMI and audio
    ------------------------------------------------------------------
 
-   gen_hdmi : if HDMI_OUT generate
+   gen_hdmi : if HDMI_OUT and not VIDEO_DIRECT generate
       signal hdmi_h     : natural range 0 to HDMI_H_TOTAL - 1;
       signal hdmi_v     : natural range 0 to HDMI_V_TOTAL - 1;
       signal hdmi_hs_0  : std_logic;
@@ -824,6 +851,25 @@ begin
          );
       end generate;
 
+   end generate;
+
+   gen_dvi : if HDMI_OUT and VIDEO_DIRECT generate
+      dvi : entity work.shell_dvi
+      port map (
+         i_clk       => i_clk_core(0),
+         i_ce_pix    => ce_pix,
+         i_r         => mix_r,
+         i_g         => mix_g,
+         i_b         => mix_b,
+         i_hsync     => hsync,
+         i_vsync     => vsync,
+         i_hblank    => hblank,
+         i_vblank    => vblank,
+         i_clk_pixel => i_clk_hdmi,
+         o_tmds_r    => o_tmds_r,
+         o_tmds_g    => o_tmds_g,
+         o_tmds_b    => o_tmds_b
+      );
    end generate;
 
    gen_no_hdmi : if not HDMI_OUT generate
