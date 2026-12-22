@@ -1275,8 +1275,8 @@ def vhdl_audio_pkg(audio, src):
     hdmi = "true" if audio["hdmi"] else "false"
     return f"""{HEADER.format(src=src)}
 package shell_audio_pkg is
-   -- true: HDMI carries audio (HDMI coding with data islands). false: HDMI
-   -- is video only, in DVI coding, and nothing uses the two values below.
+   -- true: HDMI carries audio. false: HDMI is video only, with an AVI
+   -- InfoFrame, and nothing uses the two values below.
    -- The analogue outputs carry audio either way.
    constant HDMI_AUDIO        : boolean  := {hdmi};
    -- true: the shell's sample rate converter takes the core's samples at

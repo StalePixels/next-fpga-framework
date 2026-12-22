@@ -26,7 +26,7 @@ shell/
     shell_pads.vhd        reader for both pad sockets
     shell_vga.vhd         scan doubler
     shell_hdmi.vhd        frame-locked HDMI line buffers and timing
-    shell_hdmi_out.vhd    HDMI coding with data islands, or DVI coding
+    shell_hdmi_out.vhd    HDMI coding, with audio or without
     shell_hdmi_island.vhd HDMI data islands: audio packets and InfoFrames
     shell_tmds_channel.vhd
     shell_audio.vhd       core audio to 48 kHz samples, sample rate converter
@@ -67,7 +67,7 @@ cores/
   kitchensink/
     core.ini            build description
     converter.ini       overlay: the sample rate converter on
-    no-hdmi-audio.ini   overlay: HDMI audio off (DVI)
+    no-hdmi-audio.ini   overlay: HDMI audio off
     rtl/                the core's HDL, with an 8 x 8 font (public domain)
     tests/make_tests.py test game files for the game list
 ```
@@ -245,7 +245,7 @@ The SRAM page in a `resource=`, `userfile=` or `config=` line is 0 to 15, and a 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `sample_rate` | Hz | none, required | The rate at which the core gives audio samples |
-| `hdmi` | `yes`, `no` | `no` | HDMI carries audio. Without it HDMI is video only, in DVI coding. In a build with no HDMI it does nothing. |
+| `hdmi` | `yes`, `no` | `no` | HDMI carries audio. Without it HDMI is video only. In a build with no HDMI it does nothing. |
 | `converter` | `yes`, `no` | `no` | The shell's sample rate converter takes the core's samples for HDMI audio. Without HDMI audio it does nothing. |
 
 With HDMI audio, the first clock is a whole multiple of `sample_rate`, and without the converter `sample_rate` is 48000. Without HDMI audio, `sample_rate` can be any whole number: the shell uses it only for `AUDIO_SAMPLE_RATE`.
@@ -416,7 +416,7 @@ Issue 2 and Issue 4 drive three resistor-ladder bits per channel. Issue 5 drives
 
 ### HDMI
 
-HDMI carries full 24-bit colour. With HDMI audio on it is in HDMI coding: each active line starts with a video preamble and guard band, and each line has a data island in its horizontal blanking. With HDMI audio off it is in DVI coding: video and syncs only. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
+HDMI carries full 24-bit colour. It is in HDMI coding: each active line starts with a video preamble and guard band. With HDMI audio on, each line has a data island in its horizontal blanking. With HDMI audio off, each frame has one data island, with the AVI InfoFrame, on the first line after the picture. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
 
 - The core's visible pixels go into a four-line buffer in block RAM. A line of the buffer is 512 pixels, or 1024 for a core with a visible width above 512.
 - Each core line shows on a whole number of HDMI lines, centred vertically.
@@ -424,7 +424,7 @@ HDMI carries full 24-bit colour. With HDMI audio on it is in HDMI coding: each a
 - The HDMI frame waits in its back porch for each core frame. Its pixel clock runs a few parts per million fast, so the wait adds a few pixels to one blanking line, and each HDMI frame lasts exactly one core frame. The refresh rate is the core's frame rate.
 - When the picture starts well down the HDMI frame, as 200 lines do in 480, the HDMI frame waits for a line before the core's first visible one. The shell counts HBlank to find it, so HBlank must come on every line, VBlank included. The tool picks the line, and `clocks.txt` and `shell_video_pkg.vhd` give the result.
 - When a core frame starts away from the wait point, at power-on or after a core restarts its video, the next HDMI frame starts early and is then locked.
-- When no core frame comes within one HDMI line of waiting, the HDMI frame carries on, so the display keeps a signal while a core is held in reset.
+- When no core frame comes within 60 pixels of waiting, the HDMI frame carries on, so the display keeps a signal while a core is held in reset. The wait is short so that a core frame twice as long as it should be, which a CGA gives while a BIOS sets the mode, changes only the length of a blanking line. Each HDMI frame still has all its lines.
 
 With HDMI audio on, each data island holds two packets. The first carries up to four audio samples, or is a null packet. The second carries audio clock regeneration (N and CTS) about once a millisecond, the AVI InfoFrame and the audio InfoFrame once a frame each, or a null packet. The AVI InfoFrame gives RGB, full range, 4:3 and the CEA video code (2 for 480p, 17 for 576p). The audio InfoFrame gives two channels.
 
@@ -803,8 +803,8 @@ An `xc6slx16` has 9,112 LUTs, 32 block RAMs of 18 Kbit, 2 PLLs and 4 DCMs. What 
 
 | Option | LUTs | Registers | 18 Kbit block RAMs | Other |
 |---|---|---|---|---|
-| `[video] hdmi`, with no HDMI audio | 250 | 160 | 3 | 1 PLL, 1 DCM, 4 clock buffers |
-| `[audio] hdmi` | 580 | 670 | 0 | |
+| `[video] hdmi`, with no HDMI audio | 330 | 180 | 3 | 1 PLL, 1 DCM, 4 clock buffers |
+| `[audio] hdmi` | 500 | 650 | 0 | |
 | `[video] vga` | 50 | 90 | 1 | |
 | `h_visible` above 512, with HDMI | 70 | 10 | 3 | |
 | `[sram]`, with a small user in the core | 100 | 70 | 0 | |

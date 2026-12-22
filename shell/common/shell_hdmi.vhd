@@ -14,8 +14,10 @@
 -- next frame, so one HDMI frame takes exactly one core frame. The HDMI
 -- pixel clock runs a little fast, so the wait is a few pixels.
 --
---   * No core frame within one HDMI line: the generator carries on, so a
---     core in reset still gets a steady HDMI signal.
+--   * No core frame within HOLD_MAX pixels: the generator carries on, so a
+--     core in reset still gets a steady HDMI signal. The wait is short, so
+--     a core frame that lasts two HDMI frames changes only the length of
+--     one blanking line, and every HDMI frame keeps its number of lines.
 --   * A core frame that starts away from the wait point (at power-on, or
 --     after the core restarts its video): the generator jumps to the line
 --     after the wait point, and the next frame is locked again.
@@ -32,7 +34,7 @@
 --
 -- Output: the generator's position (o_h, o_v) and syncs (o_hs_0, o_vs_0),
 -- and one clock later the picture (o_rgb_1, o_de_1) and syncs (o_hs_1,
--- o_vs_1), for shell_hdmi_out or shell_dvi_out to encode. Syncs are active
+-- o_vs_1), for shell_hdmi_out or shell_hdmi_video_out to encode. Syncs are active
 -- low, as CEA-861 480p and 576p need.
 --
 -- A line holds 2 ** HDMI_X_BITS pixels: 512, or 1024 for a core with a wider
@@ -76,6 +78,10 @@ architecture rtl of shell_hdmi is
    constant VS_FROM   : natural  := HDMI_V_SYNC_START - 1;
    constant VS_TO     : natural  := HDMI_V_SYNC_END - 1;
 
+   -- more than the wait of a locked frame: the pixel clock is at most 0.01%
+   -- fast (MAX_HDMI_ERROR in tools/shelltool.py), 54 pixels in the longer frame
+   constant HOLD_MAX  : natural  := 60;
+
    subtype x_t      is unsigned(X_BITS - 1 downto 0);
    subtype slot_t   is unsigned(LINE_BITS - 1 downto 0);
    type    buffer_t is array (0 to 2 ** (LINE_BITS + X_BITS) - 1) of std_logic_vector(7 downto 0);
@@ -100,7 +106,7 @@ architecture rtl of shell_hdmi is
 
    signal h          : natural range 0 to HDMI_H_TOTAL - 1 := 0;
    signal v          : natural range 0 to HDMI_V_TOTAL - 1 := HDMI_WAIT_LINE;
-   signal hold       : natural range 0 to HDMI_H_TOTAL := 0;
+   signal hold       : natural range 0 to HOLD_MAX := 0;
 
    signal rline      : slot_t := (others => '0');   -- buffer line of this HDMI line
    signal rsub       : natural range 0 to HDMI_V_SCALE - 1 := 0;
@@ -223,7 +229,7 @@ begin
          next_v   := v;
 
          if at_wait then
-            if frame_ev = '1' or hold = HDMI_H_TOTAL then
+            if frame_ev = '1' or hold = HOLD_MAX then
                hold     <= 0;
                h        <= 0;
                next_v   := HDMI_WAIT_LINE + 1;

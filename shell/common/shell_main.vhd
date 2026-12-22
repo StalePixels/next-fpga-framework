@@ -8,7 +8,7 @@
 -- VGA, HDMI or both (VGA_OUT, HDMI_OUT). Audio goes to the analogue outputs
 -- through a delta-sigma DAC per channel. With HDMI_AUDIO set, the 48 kHz
 -- samples for HDMI go to the DACs too, on the HDMI pixel clock. Without it
--- HDMI is DVI, and the DACs take the core's audio as it comes, on
+-- HDMI has no audio, and the DACs take the core's audio as it comes, on
 -- i_clk_core(0). Each board top wraps this with its clock module, its ICAP
 -- reboot logic and its pins.
 --
@@ -808,10 +808,12 @@ begin
          port map (i_clk => i_clk_hdmi, i_sample => dac_r, o_pin => pin_r);
       end generate;
 
-      gen_dvi : if not HDMI_AUDIO generate
-         dvi_out : entity work.shell_dvi_out
+      gen_hdmi_video : if not HDMI_AUDIO generate
+         hdmi_out : entity work.shell_hdmi_video_out
          port map (
             i_clk    => i_clk_hdmi,
+            i_h      => hdmi_h,
+            i_v      => hdmi_v,
             i_rgb_1  => hdmi_rgb_1,
             i_de_1   => hdmi_de_1,
             i_hs_1   => hdmi_hs_1,
