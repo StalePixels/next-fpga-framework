@@ -643,7 +643,7 @@ DRIVE opens and closes the menu. The arrow keys or pad directions move, and Ente
 - **Resume**: closes the menu. It is the first item and is chosen when the menu opens. DRIVE does the same, and the line says so.
 - **Reset core**: the same as a short press of RESET.
 - **Exit to Next**: reboots from flash slot 0, the same as a long hold of RESET.
-- **About**: the shell version, the core's name and version, and the board.
+- **About**: the version of this framework, the core's name and version, and the board.
 
 While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 0, `keyb_col` reads all 1, and `ps2_key` gives no key that goes down. It still gives the keys that go up, so a key that was down when the menu opened does not stay down in the core.
 

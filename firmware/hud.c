@@ -160,7 +160,7 @@ static void draw_about(void)
     const uint8_t a = ATTR(BLACK, WHITE, 1);
     uint32_t c;
     box("About", 3);
-    text(BOX_X + 1, box_y + 1, "Shell " SHELL_VERSION, a);
+    text(BOX_X + 1, box_y + 1, "FPGA Framework " SHELL_VERSION, a);
     c = codes(BOX_X + 1, box_y + 2, name, name_len, 16, a);
     codes(c + 1, box_y + 2, version, version_len, BOX_X + BOX_W - 2 - c, a);
     text(BOX_X + 1, box_y + 3, "Issue ", a);
