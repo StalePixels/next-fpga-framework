@@ -709,7 +709,7 @@ set_clock_uncertainty -hold 0.100 [get_clocks -of_objects [get_pins -hierarchica
 # The key-state table is LUT RAM on purpose (ram_style "distributed" in
 # shell_key_table.vhd); methodology check SYNTH-5 reports that choice.
 create_waiver -type METHODOLOGY -user shell -id {SYNTH-5} \
-   -objects [get_cells -hierarchical -filter {NAME =~ *main/table/table_reg*}] \
+   -objects [get_cells -hierarchical -filter {NAME =~ *main/table/*table_reg*}] \
    -description "shell_key_table: LUT RAM by ram_style"
 
 # The microcontroller's register file is LUT RAM on purpose (ram_style

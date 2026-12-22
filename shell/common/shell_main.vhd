@@ -4,11 +4,13 @@
 -- The board-independent part of the shell: resets, the RESET button, the
 -- core, the VGA, HDMI and audio paths, and the idle levels of the board
 -- pins the shell does not use yet. VGA takes the top three bits of each of
--- the core's colour channels (RGB333). HDMI takes all 24 bits. Audio goes
--- through a delta-sigma DAC on the HDMI pixel clock to the analogue
--- outputs, and to HDMI when HDMI_AUDIO is set; without it, HDMI is DVI.
--- Each board top wraps this with its clock module, its ICAP reboot logic
--- and its pins.
+-- the core's colour channels (RGB333). HDMI takes all 24 bits. A build has
+-- VGA, HDMI or both (VGA_OUT, HDMI_OUT). Audio goes to the analogue outputs
+-- through a delta-sigma DAC per channel. With HDMI_AUDIO set, the 48 kHz
+-- samples for HDMI go to the DACs too, on the HDMI pixel clock. Without it
+-- HDMI is DVI, and the DACs take the core's audio as it comes, on
+-- i_clk_core(0). Each board top wraps this with its clock module, its ICAP
+-- reboot logic and its pins.
 --
 -- The microcontroller (shell_mcu, on i_clk_shell) reads the Next's machine
 -- settings from the SD card on chip select 0 at start. The core gets them on
@@ -28,7 +30,18 @@
 -- Input: both pad ports into joystick_0 and joystick_1 (the upstream
 -- md6_joystick_connector_x2), and the matrix and PS/2 keyboards into the
 -- key-state table and its views (shell_input_pkg), with NMI as the combo
--- modifier.
+-- modifier. The Next's ps2 setting gives the PS/2 keyboard's pins
+-- (shell_ps2_ports).
+--
+-- Parts a core asks for in core.ini (shell_parts_pkg, shell_input_pkg), each
+-- built only then:
+--   SRAM_PORT      the SRAM port (shell_sram), on i_clk_core(SRAM_CLOCK)
+--   SD_TO_CORE     the SD card goes to the core when the microcontroller has
+--                  read its files (shell_sd)
+--   MOUSE_TO_CORE  the PS/2 port that the keyboard does not use goes to the
+--                  core for a mouse
+-- The core sits in shell_core, which the tool writes: it has every port here
+-- and connects the ones this core_top has.
 --
 -- i_board brings in every input pin. ISE reports each field the shell does
 -- not read (Xst:647) and has no way to silence one message; Vivado's
@@ -49,6 +62,7 @@ use work.shell_video_pkg.all;
 use work.shell_audio_pkg.all;
 use work.shell_input_pkg.all;
 use work.shell_keys_pkg.all;
+use work.shell_parts_pkg.all;
 
 entity shell_main is
    generic (
@@ -100,21 +114,7 @@ architecture rtl of shell_main is
    signal audio_l        : std_logic_vector(15 downto 0);
    signal audio_r        : std_logic_vector(15 downto 0);
    signal audio_s        : std_logic;
-   signal sample_valid   : std_logic;
-   signal sample_l       : std_logic_vector(15 downto 0);
-   signal sample_r       : std_logic_vector(15 downto 0);
-   signal dac_l          : std_logic_vector(15 downto 0) := (others => '0');
-   signal dac_r          : std_logic_vector(15 downto 0) := (others => '0');
    signal pin_l, pin_r   : std_logic;
-
-   signal hdmi_h         : natural range 0 to HDMI_H_TOTAL - 1;
-   signal hdmi_v         : natural range 0 to HDMI_V_TOTAL - 1;
-   signal hdmi_hs_0      : std_logic;
-   signal hdmi_vs_0      : std_logic;
-   signal hdmi_rgb_1     : std_logic_vector(23 downto 0);
-   signal hdmi_de_1      : std_logic;
-   signal hdmi_hs_1      : std_logic;
-   signal hdmi_vs_1      : std_logic;
 
    signal pad_tick       : std_logic := '0';
    signal pad_count      : natural range 0 to PAD_TICKS - 1 := 0;
@@ -140,6 +140,45 @@ architecture rtl of shell_main is
    signal sd_mosi        : std_logic;
    signal mcu_control    : std_logic_vector(2 downto 0);
    signal button_reboot  : std_logic;
+
+   -- SD card lines, from the microcontroller or the core
+   signal mcu_sd_give    : std_logic;
+   signal card_cs_n      : std_logic;
+   signal card_sclk      : std_logic;
+   signal card_mosi      : std_logic;
+   signal sd_grant       : std_logic;
+   signal core_sd_cs_n   : std_logic;
+   signal core_sd_sclk   : std_logic;
+   signal core_sd_mosi   : std_logic;
+
+   -- PS/2 ports
+   signal mcu_ps2_mode   : std_logic;
+   signal mcu_set_read   : std_logic;
+   signal kbd_clk        : std_logic;
+   signal kbd_data       : std_logic;
+   signal mouse_clk      : std_logic;
+   signal mouse_data     : std_logic;
+   signal mouse_clk_low  : std_logic;
+   signal mouse_data_low : std_logic;
+   signal ps2_low        : std_logic_vector(3 downto 0);   -- clk, data, pin 6, pin 2
+
+   -- SRAM port, on i_clk_core(SRAM_CLOCK), and its pins
+   signal sram_ready     : std_logic;
+   signal sram_req       : std_logic;
+   signal sram_we        : std_logic;
+   signal sram_addr      : std_logic_vector(20 downto 0);
+   signal sram_be        : std_logic_vector(1 downto 0);
+   signal sram_din       : std_logic_vector(15 downto 0);
+   signal sram_done      : std_logic;
+   signal sram_dout      : std_logic_vector(15 downto 0);
+   signal ram_a          : std_logic_vector(20 downto 0);
+   signal ram_d          : std_logic_vector(15 downto 0);
+   signal ram_d_oe       : std_logic;
+   signal ram_ce_n       : std_logic_vector(3 downto 0);
+   signal ram_lb_n       : std_logic;
+   signal ram_ub_n       : std_logic;
+   signal ram_oe_n       : std_logic;
+   signal ram_we_n       : std_logic;
 
    -- keyboard
    signal matrix_state   : std_logic_vector(MATRIX_KEYS + COMBOS - 1 downto 0);
@@ -221,7 +260,7 @@ begin
       o_level => core_reset
    );
 
-   core : entity work.core_top
+   core : entity work.shell_core
    port map (
       clk    => i_clk_core,
       reset  => core_reset,
@@ -248,7 +287,24 @@ begin
       ioctl_addr     => ioctl_addr,
       ioctl_dout     => ioctl_dout,
       ioctl_wr       => ioctl_wr,
-      ioctl_wait     => ioctl_wait
+      ioctl_wait     => ioctl_wait,
+      sram_ready     => sram_ready,
+      sram_req       => sram_req,
+      sram_we        => sram_we,
+      sram_addr      => sram_addr,
+      sram_be        => sram_be,
+      sram_din       => sram_din,
+      sram_done      => sram_done,
+      sram_dout      => sram_dout,
+      sd_grant       => sd_grant,
+      sd_cs_n        => core_sd_cs_n,
+      sd_sclk        => core_sd_sclk,
+      sd_mosi        => core_sd_mosi,
+      sd_miso        => i_board.sd_miso,
+      ps2_b_clk_i    => mouse_clk,
+      ps2_b_dat_i    => mouse_data,
+      ps2_b_clk_low  => mouse_clk_low,
+      ps2_b_dat_low  => mouse_data_low
    );
 
    ioctl : entity work.shell_ioctl
@@ -286,6 +342,9 @@ begin
       o_sd_mosi  => sd_mosi,
       i_sd_miso  => i_board.sd_miso,
       o_settings => mcu_settings,
+      o_ps2_mode => mcu_ps2_mode,
+      o_settings_read => mcu_set_read,
+      o_sd_give  => mcu_sd_give,
       i_input    => menu_input,
       o_control  => mcu_control,
       o_hud_we   => hud_we,
@@ -309,6 +368,109 @@ begin
          o_level => settings(i)
       );
    end generate;
+
+   ------------------------------------------------------------------
+   -- SRAM port
+   ------------------------------------------------------------------
+
+   gen_sram : if SRAM_PORT generate
+      sram : entity work.shell_sram
+      generic map (BOARD => BOARD)
+      port map (
+         i_clk   => i_clk_core(SRAM_CLOCK),
+         o_ready => sram_ready,
+         i_req   => sram_req,
+         i_we    => sram_we,
+         i_addr  => sram_addr,
+         i_be    => sram_be,
+         i_din   => sram_din,
+         o_done  => sram_done,
+         o_dout  => sram_dout,
+         o_a     => ram_a,
+         o_d     => ram_d,
+         o_d_oe  => ram_d_oe,
+         i_d     => i_board.ram_data_i,
+         o_ce_n  => ram_ce_n,
+         o_lb_n  => ram_lb_n,
+         o_ub_n  => ram_ub_n,
+         o_oe_n  => ram_oe_n,
+         o_we_n  => ram_we_n
+      );
+   end generate;
+
+   gen_no_sram : if not SRAM_PORT generate
+      sram_ready <= '0';
+      sram_done  <= '0';
+      sram_dout  <= (others => '0');
+      ram_a      <= BOARD_OUT_IDLE.ram_addr;
+      ram_d      <= BOARD_OUT_IDLE.ram_data_o;
+      ram_d_oe   <= BOARD_OUT_IDLE.ram_data_oe;
+      ram_ce_n   <= BOARD_OUT_IDLE.ram_ce_n;
+      ram_lb_n   <= BOARD_OUT_IDLE.ram_lb_n;
+      ram_ub_n   <= BOARD_OUT_IDLE.ram_ub_n;
+      ram_oe_n   <= BOARD_OUT_IDLE.ram_oe_n;
+      ram_we_n   <= BOARD_OUT_IDLE.ram_we_n;
+   end generate;
+
+   ------------------------------------------------------------------
+   -- SD card: chip select 0 to the microcontroller, then to the core
+   ------------------------------------------------------------------
+
+   gen_sd : if SD_TO_CORE generate
+      signal owns : std_logic;
+   begin
+      sd : entity work.shell_sd
+      port map (
+         i_clk       => i_clk_shell,
+         i_reset     => shell_reset,
+         i_give      => mcu_sd_give,
+         o_core_owns => owns,
+         i_mcu_cs_n  => sd_cs_n,
+         i_mcu_sclk  => sd_sclk,
+         i_mcu_mosi  => sd_mosi,
+         i_core_cs_n => core_sd_cs_n,
+         i_core_sclk => core_sd_sclk,
+         i_core_mosi => core_sd_mosi,
+         o_cs_n      => card_cs_n,
+         o_sclk      => card_sclk,
+         o_mosi      => card_mosi
+      );
+
+      grant_sync : entity work.shell_sync
+      port map (i_clk => i_clk_core(0), i_level => owns, o_level => sd_grant);
+   end generate;
+
+   gen_no_sd : if not SD_TO_CORE generate
+      sd_grant  <= '0';
+      card_cs_n <= sd_cs_n;
+      card_sclk <= sd_sclk;
+      card_mosi <= sd_mosi;
+   end generate;
+
+   ------------------------------------------------------------------
+   -- PS/2 ports: the Next's ps2 setting gives the keyboard's pins and the
+   -- mouse's
+   ------------------------------------------------------------------
+
+   ps2_ports : entity work.shell_ps2_ports
+   port map (
+      i_clk             => i_clk_core(0),
+      i_mode            => mcu_ps2_mode,
+      i_first_clk       => i_board.ps2_clk_i,
+      i_first_data      => i_board.ps2_data_i,
+      i_second_clk      => i_board.ps2_pin6_i,
+      i_second_data     => i_board.ps2_pin2_i,
+      o_first_clk_low   => ps2_low(3),
+      o_first_data_low  => ps2_low(2),
+      o_second_clk_low  => ps2_low(1),
+      o_second_data_low => ps2_low(0),
+      o_kbd_clk         => kbd_clk,
+      o_kbd_data        => kbd_data,
+      o_mouse_clk       => mouse_clk,
+      o_mouse_data      => mouse_data,
+      i_mouse_clk_low   => mouse_clk_low,
+      i_mouse_data_low  => mouse_data_low
+   );
 
    ------------------------------------------------------------------
    -- pads: both ports through the upstream reader, every 4.57 us
@@ -368,8 +530,9 @@ begin
    generic map (CLK_HZ => CORE_CLOCK_HZ(0))
    port map (
       i_clk      => i_clk_core(0),
-      i_ps2_clk  => i_board.ps2_clk_i,
-      i_ps2_data => i_board.ps2_data_i,
+      i_run      => mcu_set_read,
+      i_ps2_clk  => kbd_clk,
+      i_ps2_data => kbd_data,
       o_valid    => ps2_valid,
       o_key      => ps2_k,
       o_down     => ps2_down
@@ -501,139 +664,220 @@ begin
    );
 
 
-   vga : entity work.shell_vga
-   port map (
-      i_clk     => i_clk_core(0),
-      i_ce_pix  => ce_pix,
-      i_r       => mix_r(7 downto 5),
-      i_g       => mix_g(7 downto 5),
-      i_b       => mix_b(7 downto 5),
-      i_hsync   => hsync,
-      i_vsync   => vsync,
-      i_hblank  => hblank,
-      i_vblank  => vblank,
-      i_double  => settings(0),
-      o_r       => o_vga_r,
-      o_g       => o_vga_g,
-      o_b       => o_vga_b,
-      o_hsync_n => o_vga_hsync_n,
-      o_vsync_n => o_vga_vsync_n
-   );
+   ------------------------------------------------------------------
+   -- VGA
+   ------------------------------------------------------------------
 
-   hdmi : entity work.shell_hdmi
-   port map (
-      i_clk      => i_clk_core(0),
-      i_ce_pix   => ce_pix,
-      i_r        => mix_r,
-      i_g        => mix_g,
-      i_b        => mix_b,
-      i_hblank   => hblank,
-      i_vblank   => vblank,
-      i_clk_hdmi => i_clk_hdmi,
-      o_h        => hdmi_h,
-      o_v        => hdmi_v,
-      o_hs_0     => hdmi_hs_0,
-      o_vs_0     => hdmi_vs_0,
-      o_rgb_1    => hdmi_rgb_1,
-      o_de_1     => hdmi_de_1,
-      o_hs_1     => hdmi_hs_1,
-      o_vs_1     => hdmi_vs_1
-   );
+   gen_vga : if VGA_OUT generate
+      vga : entity work.shell_vga
+      port map (
+         i_clk     => i_clk_core(0),
+         i_ce_pix  => ce_pix,
+         i_r       => mix_r(7 downto 5),
+         i_g       => mix_g(7 downto 5),
+         i_b       => mix_b(7 downto 5),
+         i_hsync   => hsync,
+         i_vsync   => vsync,
+         i_hblank  => hblank,
+         i_vblank  => vblank,
+         i_double  => settings(0),
+         o_r       => o_vga_r,
+         o_g       => o_vga_g,
+         o_b       => o_vga_b,
+         o_hsync_n => o_vga_hsync_n,
+         o_vsync_n => o_vga_vsync_n
+      );
+   end generate;
 
-   gen_hdmi_audio : if HDMI_AUDIO generate
-      signal sound_req  : std_logic := '1';
-      signal hdmi_sound : std_logic;
-      signal hdmi_l     : std_logic_vector(15 downto 0);
-      signal hdmi_r     : std_logic_vector(15 downto 0);
+   -- no VGA: black, syncs at rest
+   gen_no_vga : if not VGA_OUT generate
+      o_vga_r       <= (others => '0');
+      o_vga_g       <= (others => '0');
+      o_vga_b       <= (others => '0');
+      o_vga_hsync_n <= '1';
+      o_vga_vsync_n <= '1';
+   end generate;
+
+   ------------------------------------------------------------------
+   -- HDMI and audio
+   ------------------------------------------------------------------
+
+   gen_hdmi : if HDMI_OUT generate
+      signal hdmi_h     : natural range 0 to HDMI_H_TOTAL - 1;
+      signal hdmi_v     : natural range 0 to HDMI_V_TOTAL - 1;
+      signal hdmi_hs_0  : std_logic;
+      signal hdmi_vs_0  : std_logic;
+      signal hdmi_rgb_1 : std_logic_vector(23 downto 0);
+      signal hdmi_de_1  : std_logic;
+      signal hdmi_hs_1  : std_logic;
+      signal hdmi_vs_1  : std_logic;
    begin
-      -- a register of its own, so this synchroniser does not share its
-      -- input with the core's
-      process (i_clk_shell)
+
+      hdmi : entity work.shell_hdmi
+      port map (
+         i_clk      => i_clk_core(0),
+         i_ce_pix   => ce_pix,
+         i_r        => mix_r,
+         i_g        => mix_g,
+         i_b        => mix_b,
+         i_hblank   => hblank,
+         i_vblank   => vblank,
+         i_clk_hdmi => i_clk_hdmi,
+         o_h        => hdmi_h,
+         o_v        => hdmi_v,
+         o_hs_0     => hdmi_hs_0,
+         o_vs_0     => hdmi_vs_0,
+         o_rgb_1    => hdmi_rgb_1,
+         o_de_1     => hdmi_de_1,
+         o_hs_1     => hdmi_hs_1,
+         o_vs_1     => hdmi_vs_1
+      );
+
+      gen_hdmi_audio : if HDMI_AUDIO generate
+         signal sound_req    : std_logic := '1';
+         signal hdmi_sound   : std_logic;
+         signal hdmi_l       : std_logic_vector(15 downto 0);
+         signal hdmi_r       : std_logic_vector(15 downto 0);
+         signal sample_valid : std_logic;
+         signal sample_l     : std_logic_vector(15 downto 0);
+         signal sample_r     : std_logic_vector(15 downto 0);
+         signal dac_l        : std_logic_vector(15 downto 0) := (others => '0');
+         signal dac_r        : std_logic_vector(15 downto 0) := (others => '0');
       begin
-         if rising_edge(i_clk_shell) then
-            sound_req <= mcu_settings(2);
+         -- a register of its own, so this synchroniser does not share its
+         -- input with the core's
+         process (i_clk_shell)
+         begin
+            if rising_edge(i_clk_shell) then
+               sound_req <= mcu_settings(2);
+            end if;
+         end process;
+
+         sound_sync : entity work.shell_sync
+         generic map (INIT => '1')
+         port map (
+            i_clk   => i_clk_hdmi,
+            i_level => sound_req,
+            o_level => hdmi_sound
+         );
+
+         hdmi_l <= sample_l when hdmi_sound = '1' else (others => '0');
+         hdmi_r <= sample_r when hdmi_sound = '1' else (others => '0');
+
+         hdmi_out : entity work.shell_hdmi_out
+         port map (
+            i_clk          => i_clk_hdmi,
+            i_h            => hdmi_h,
+            i_v            => hdmi_v,
+            i_hs_0         => hdmi_hs_0,
+            i_vs_0         => hdmi_vs_0,
+            i_rgb_1        => hdmi_rgb_1,
+            i_de_1         => hdmi_de_1,
+            i_hs_1         => hdmi_hs_1,
+            i_vs_1         => hdmi_vs_1,
+            i_sample_valid => sample_valid,
+            i_sample_l     => hdmi_l,
+            i_sample_r     => hdmi_r,
+            o_tmds_r       => o_tmds_r,
+            o_tmds_g       => o_tmds_g,
+            o_tmds_b       => o_tmds_b
+         );
+
+         audio : entity work.shell_audio
+         port map (
+            i_clk      => i_clk_core(0),
+            i_audio_l  => audio_l,
+            i_audio_r  => audio_r,
+            i_audio_s  => audio_s,
+            i_clk_hdmi => i_clk_hdmi,
+            o_valid    => sample_valid,
+            o_l        => sample_l,
+            o_r        => sample_r
+         );
+
+         process (i_clk_hdmi)
+         begin
+            if rising_edge(i_clk_hdmi) then
+               if sample_valid = '1' then
+                  dac_l <= sample_l;
+                  dac_r <= sample_r;
+               end if;
+            end if;
+         end process;
+
+         dac_left : entity work.shell_audio_dac
+         port map (i_clk => i_clk_hdmi, i_sample => dac_l, o_pin => pin_l);
+
+         dac_right : entity work.shell_audio_dac
+         port map (i_clk => i_clk_hdmi, i_sample => dac_r, o_pin => pin_r);
+      end generate;
+
+      gen_dvi : if not HDMI_AUDIO generate
+         dvi_out : entity work.shell_dvi_out
+         port map (
+            i_clk    => i_clk_hdmi,
+            i_rgb_1  => hdmi_rgb_1,
+            i_de_1   => hdmi_de_1,
+            i_hs_1   => hdmi_hs_1,
+            i_vs_1   => hdmi_vs_1,
+            o_tmds_r => o_tmds_r,
+            o_tmds_g => o_tmds_g,
+            o_tmds_b => o_tmds_b
+         );
+      end generate;
+
+   end generate;
+
+   gen_no_hdmi : if not HDMI_OUT generate
+      o_tmds_r <= (others => '0');
+      o_tmds_g <= (others => '0');
+      o_tmds_b <= (others => '0');
+   end generate;
+
+   -- without HDMI audio the DACs take the core's audio, on its own clock
+   gen_core_dac : if not HDMI_AUDIO generate
+      signal dac_l : std_logic_vector(15 downto 0) := (others => '0');
+      signal dac_r : std_logic_vector(15 downto 0) := (others => '0');
+   begin
+      -- signed, as shell_audio_dac takes it: AUDIO_S = 0 is unsigned
+      process (i_clk_core(0))
+      begin
+         if rising_edge(i_clk_core(0)) then
+            dac_l <= (not audio_s xor audio_l(15)) & audio_l(14 downto 0);
+            dac_r <= (not audio_s xor audio_r(15)) & audio_r(14 downto 0);
          end if;
       end process;
 
-      sound_sync : entity work.shell_sync
-      generic map (INIT => '1')
-      port map (
-         i_clk   => i_clk_hdmi,
-         i_level => sound_req,
-         o_level => hdmi_sound
-      );
+      dac_left : entity work.shell_audio_dac
+      port map (i_clk => i_clk_core(0), i_sample => dac_l, o_pin => pin_l);
 
-      hdmi_l <= sample_l when hdmi_sound = '1' else (others => '0');
-      hdmi_r <= sample_r when hdmi_sound = '1' else (others => '0');
-
-      hdmi_out : entity work.shell_hdmi_out
-      port map (
-         i_clk          => i_clk_hdmi,
-         i_h            => hdmi_h,
-         i_v            => hdmi_v,
-         i_hs_0         => hdmi_hs_0,
-         i_vs_0         => hdmi_vs_0,
-         i_rgb_1        => hdmi_rgb_1,
-         i_de_1         => hdmi_de_1,
-         i_hs_1         => hdmi_hs_1,
-         i_vs_1         => hdmi_vs_1,
-         i_sample_valid => sample_valid,
-         i_sample_l     => hdmi_l,
-         i_sample_r     => hdmi_r,
-         o_tmds_r       => o_tmds_r,
-         o_tmds_g       => o_tmds_g,
-         o_tmds_b       => o_tmds_b
-      );
+      dac_right : entity work.shell_audio_dac
+      port map (i_clk => i_clk_core(0), i_sample => dac_r, o_pin => pin_r);
    end generate;
 
-   gen_dvi : if not HDMI_AUDIO generate
-      dvi_out : entity work.shell_dvi_out
-      port map (
-         i_clk    => i_clk_hdmi,
-         i_rgb_1  => hdmi_rgb_1,
-         i_de_1   => hdmi_de_1,
-         i_hs_1   => hdmi_hs_1,
-         i_vs_1   => hdmi_vs_1,
-         o_tmds_r => o_tmds_r,
-         o_tmds_g => o_tmds_g,
-         o_tmds_b => o_tmds_b
-      );
-   end generate;
+   ------------------------------------------------------------------
+   -- pins
+   ------------------------------------------------------------------
 
-   audio : entity work.shell_audio
-   port map (
-      i_clk      => i_clk_core(0),
-      i_audio_l  => audio_l,
-      i_audio_r  => audio_r,
-      i_audio_s  => audio_s,
-      i_clk_hdmi => i_clk_hdmi,
-      o_valid    => sample_valid,
-      o_l        => sample_l,
-      o_r        => sample_r
-   );
-
-   process (i_clk_hdmi)
-   begin
-      if rising_edge(i_clk_hdmi) then
-         if sample_valid = '1' then
-            dac_l <= sample_l;
-            dac_r <= sample_r;
-         end if;
-      end if;
-   end process;
-
-   dac_left : entity work.shell_audio_dac
-   port map (i_clk => i_clk_hdmi, i_sample => dac_l, o_pin => pin_l);
-
-   dac_right : entity work.shell_audio_dac
-   port map (i_clk => i_clk_hdmi, i_sample => dac_r, o_pin => pin_r);
-
-   process (pin_l, pin_r, joysel, joyp7, rows_oe, sd_cs_n, sd_sclk, sd_mosi)
+   process (pin_l, pin_r, joysel, joyp7, rows_oe, card_cs_n, card_sclk, card_mosi, ps2_low,
+            ram_a, ram_d, ram_d_oe, ram_ce_n, ram_lb_n, ram_ub_n, ram_oe_n, ram_we_n)
    begin
       o_board             <= BOARD_OUT_IDLE;
-      o_board.sd_cs0_n    <= sd_cs_n;
-      o_board.sd_sclk     <= sd_sclk;
-      o_board.sd_mosi     <= sd_mosi;
+      o_board.ram_addr    <= ram_a;
+      o_board.ram_data_o  <= ram_d;
+      o_board.ram_data_oe <= ram_d_oe;
+      o_board.ram_ce_n    <= ram_ce_n;
+      o_board.ram_lb_n    <= ram_lb_n;
+      o_board.ram_ub_n    <= ram_ub_n;
+      o_board.ram_oe_n    <= ram_oe_n;
+      o_board.ram_we_n    <= ram_we_n;
+      o_board.ps2_clk_oe  <= ps2_low(3);   -- open drain: the level is always 0
+      o_board.ps2_data_oe <= ps2_low(2);
+      o_board.ps2_pin6_oe <= ps2_low(1);
+      o_board.ps2_pin2_oe <= ps2_low(0);
+      o_board.sd_cs0_n    <= card_cs_n;    -- chip select 1 stays high
+      o_board.sd_sclk     <= card_sclk;
+      o_board.sd_mosi     <= card_mosi;
       o_board.audioext_l  <= pin_l;
       o_board.audioext_r  <= pin_r;
       o_board.joysel      <= joysel;

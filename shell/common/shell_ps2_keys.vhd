@@ -9,6 +9,11 @@
 -- odd parity, stop (1). A frame with a bad start, parity or stop bit is
 -- dropped, and a frame that stops for more than 2 ms starts over.
 --
+-- While i_run is low the receiver takes nothing. After it rises, the clock
+-- must first rest for QUIET_US. So the receiver never starts in the middle of
+-- a frame or of a key's code, which could give a key that nobody pressed. The
+-- shell raises i_run when it knows which pins have the keyboard.
+--
 -- Bytes become events in scan code set 2: E0 marks the next code as
 -- extended, F0 marks it as a release. Pause (E1 and seven more bytes) and
 -- the keyboard's own replies (AA, EE, FA, FC, FE, 00, FF) give no event.
@@ -27,6 +32,7 @@ entity shell_ps2_keys is
    );
    port (
       i_clk      : in  std_logic;
+      i_run      : in  std_logic;   -- on another clock
       i_ps2_clk  : in  std_logic;
       i_ps2_data : in  std_logic;
       o_valid    : out std_logic;
@@ -39,6 +45,7 @@ architecture rtl of shell_ps2_keys is
 
    constant US_TICKS   : positive := CLK_HZ / 1_000_000;
    constant TIMEOUT_US : positive := 2000;
+   constant QUIET_US   : positive := 16000;
 
    signal clk_sync   : std_logic;
    signal data_sync  : std_logic;
@@ -50,7 +57,9 @@ architecture rtl of shell_ps2_keys is
 
    signal bits       : std_logic_vector(9 downto 0) := (others => '0');   -- the bits after the first
    signal bit_count  : natural range 0 to 11 := 0;
-   signal idle_us    : natural range 0 to TIMEOUT_US := 0;
+   signal idle_us    : natural range 0 to QUIET_US := 0;   -- since the last falling edge
+   signal run_sync   : std_logic;
+   signal started    : std_logic := '0';
 
    signal byte       : std_logic_vector(7 downto 0) := (others => '0');
    signal byte_valid : std_logic := '0';
@@ -72,6 +81,9 @@ begin
    data_sync_i : entity work.shell_sync
    generic map (INIT => '1')
    port map (i_clk => i_clk, i_level => i_ps2_data, o_level => data_sync);
+
+   run_sync_i : entity work.shell_sync
+   port map (i_clk => i_clk, i_level => i_run, o_level => run_sync);
 
    -- clock filter, one sample a microsecond
 
@@ -106,6 +118,10 @@ begin
          byte_valid <= '0';
          if clk_filt_d = '1' and clk_filt = '0' then
             idle_us <= 0;
+         end if;
+         if started = '0' then
+            bit_count <= 0;
+         elsif clk_filt_d = '1' and clk_filt = '0' then
             b := data_sync & bits;
             bits <= b(10 downto 1);
             if bit_count = 10 then
@@ -119,12 +135,19 @@ begin
             else
                bit_count <= bit_count + 1;
             end if;
-         elsif us_tick = '1' then
-            if idle_us = TIMEOUT_US then
-               bit_count <= 0;
-            else
+         elsif us_tick = '1' and idle_us = TIMEOUT_US then
+            bit_count <= 0;
+         end if;
+         if clk_filt_d = clk_filt and us_tick = '1' then
+            if idle_us /= QUIET_US then
                idle_us <= idle_us + 1;
+            else
+               started <= '1';
             end if;
+         end if;
+         if run_sync = '0' then
+            idle_us <= 0;
+            started <= '0';
          end if;
       end if;
    end process;

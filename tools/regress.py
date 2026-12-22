@@ -113,7 +113,7 @@ def main():
     failed = [b for b in BOARDS if build(core, b)]
     report(core)
     if failed:
-        sys.exit("regress.py: build failed for " + ", ".join(failed) +
+        sys.exit("regress.py: build failed or timing not met for " + ", ".join(failed) +
                  f": see {core / 'build'}/<board>.log")
 
 

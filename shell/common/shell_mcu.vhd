@@ -20,9 +20,12 @@
 --   0x80000004  SPI control: bit 0 chip select 0 active, bit 1 fast clock
 --               (i_clk / 2; otherwise i_clk / 32)
 --   0x80000008  counter: i_clk cycles, read only
---   0x8000000C  settings: bits 4..0 to o_settings
+--   0x8000000C  settings: bits 4..0 to o_settings, bit 5 to o_ps2_mode. The
+--               first write raises o_settings_read.
 --   0x80000010  menu input, read only: i_input
---   0x80000014  HUD control: bits 2..0 to o_control
+--   0x80000014  control: bits 2..0 to o_control (the HUD), bit 3 to o_sd_give.
+--               Bit 3 stays 1 once written, and reads 0 in a build that
+--               does not give the SD card to the core (SD_TO_CORE).
 --   0x80000018  the core's folder name, characters 0 to 3 (CORE_DIR), read
 --               only
 --   0x8000001C  the core's folder name, characters 4 to 7, read only
@@ -43,6 +46,7 @@ use ieee.numeric_std.all;
 
 use work.shell_mcu_program_pkg.all;
 use work.shell_hud_pkg.all;
+use work.shell_parts_pkg.all;
 
 entity shell_mcu is
    generic (
@@ -58,6 +62,9 @@ entity shell_mcu is
       i_sd_miso  : in  std_logic;
 
       o_settings : out std_logic_vector(4 downto 0);
+      o_ps2_mode : out std_logic;   -- the Next's ps2 setting
+      o_settings_read : out std_logic;   -- the settings are what the card gave
+      o_sd_give  : out std_logic;   -- the core can have the SD card
 
       i_input    : in  std_logic_vector(6 downto 0);
       o_control  : out std_logic_vector(2 downto 0);
@@ -205,7 +212,10 @@ architecture rtl of shell_mcu is
    signal spi_fast  : std_logic := '0';
    signal counter   : unsigned(31 downto 0) := (others => '0');
    signal settings  : std_logic_vector(4 downto 0) := "00111";
+   signal ps2_mode  : std_logic := '1';
+   signal set_read  : std_logic := '0';
    signal control   : std_logic_vector(2 downto 0) := "000";
+   signal sd_give   : std_logic;
    signal dl_on     : std_logic := '0';
    signal dl_index  : std_logic_vector(7 downto 0) := (others => '0');
    signal dl_next   : unsigned(26 downto 0) := (others => '0');
@@ -395,6 +405,9 @@ begin
                io_rdt(6 downto 0) <= i_input;
             when "0101" =>
                io_rdt(2 downto 0) <= control;
+               if SD_TO_CORE then
+                  io_rdt(3) <= sd_give;
+               end if;
             when "0110" =>
                io_rdt <= CORE_DIR(31 downto 0);
             when "0111" =>
@@ -436,6 +449,8 @@ begin
                   spi_fast <= dbus_dat(1);
                when "0011" =>
                   settings <= dbus_dat(4 downto 0);
+                  ps2_mode <= dbus_dat(5);
+                  set_read <= '1';
                when "0101" =>
                   control <= dbus_dat(2 downto 0);
                when "1001" =>
@@ -459,17 +474,45 @@ begin
             spi_cs   <= '0';
             spi_fast <= '0';
             settings <= "00111";
+            ps2_mode <= '1';
+            set_read <= '0';
             control  <= "000";
             dl_on    <= '0';
          end if;
       end if;
    end process;
 
+   -- the control bit that gives the SD card to the core
+
+   gen_sd_give : if SD_TO_CORE generate
+      signal give : std_logic := '0';
+   begin
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            if i_reset = '1' then
+               give <= '0';
+            elsif dbus_cyc = '1' and dbus_we = '1' and dbus_adr(31) = '1' and dbus_ack = '0' and
+                  dbus_adr(5 downto 2) = "0101" and dbus_dat(3) = '1' then
+               give <= '1';
+            end if;
+         end if;
+      end process;
+      sd_give <= give;
+   end generate;
+
+   gen_no_sd_give : if not SD_TO_CORE generate
+      sd_give <= '0';
+   end generate;
+
    o_sd_cs_n  <= not spi_cs;
    o_sd_sclk  <= spi_sclk;
    o_sd_mosi  <= spi_shift(7);
    o_settings <= settings;
+   o_ps2_mode <= ps2_mode;
+   o_settings_read <= set_read;
    o_control  <= control;
+   o_sd_give  <= sd_give;
    o_dl_on    <= dl_on;
    o_dl_index <= dl_index;
    o_dl_addr  <= dl_addr;

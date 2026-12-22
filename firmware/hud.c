@@ -10,7 +10,8 @@
  * With the game list on (shell.cfg), the menu starts with Games: the game
  * files in the core's folder, by the names inside them. Choosing one loads
  * it with the core held in reset. After an error the core stays in reset
- * until a load works or Reset core.
+ * until a load works or Reset core. When the core has the SD card, there is
+ * no game list.
  *
  * A loaded game with DIP switch records adds DIP switches to the menu. Its
  * settings come from its settings file, or from the game's defaults when
@@ -331,7 +332,7 @@ static void read_cfg(const uint8_t *cfg, uint32_t len)
             else if (cfg[i] == CFG_CORE_VERSION)
                 version_len = copy(version, cfg + i + 2, cfg[i + 1]);
             else if (cfg[i] == CFG_GAMES)
-                with_games = 1;
+                with_games = !(CONTROL & CTL_SD);
             i += 2 + cfg[i + 1];
         }
     }

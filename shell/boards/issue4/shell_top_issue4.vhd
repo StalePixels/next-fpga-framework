@@ -27,6 +27,7 @@ use unisim.vcomponents.all;
 use work.core_build_pkg.all;
 use work.shell_clocks_pkg.all;
 use work.shell_pins_pkg.all;
+use work.shell_parts_pkg.all;
 
 entity shell_top_issue4 is
    port (
@@ -187,17 +188,27 @@ begin
    );
 
    -- HDMI serialiser
-   hdmi_out : entity work.hdmi_out_xilinx_a7
-   port map (
-      clock_pixel_i  => clk_hdmi,
-      clock_tdms_i   => clk_tmds,
-      clock_tdms_n_i => '0',
-      red_i          => tmds_r,
-      green_i        => tmds_g,
-      blue_i         => tmds_b,
-      tmds_out_p     => hdmi_p_o,
-      tmds_out_n     => hdmi_n_o
-   );
+   gen_hdmi : if HDMI_OUT generate
+      hdmi_out : entity work.hdmi_out_xilinx_a7
+      port map (
+         clock_pixel_i  => clk_hdmi,
+         clock_tdms_i   => clk_tmds,
+         clock_tdms_n_i => '0',
+         red_i          => tmds_r,
+         green_i        => tmds_g,
+         blue_i         => tmds_b,
+         tmds_out_p     => hdmi_p_o,
+         tmds_out_n     => hdmi_n_o
+      );
+   end generate;
+
+   -- no HDMI: the TMDS pins are released
+   gen_no_hdmi : if not HDMI_OUT generate
+      gen_pair : for i in 0 to 3 generate
+         pair : OBUFTDS
+         port map (I => '0', T => '1', O => hdmi_p_o(i), OB => hdmi_n_o(i));
+      end generate;
+   end generate;
 
    -- input pins
    board_in.ram_data_i      <= ram_data_io;

@@ -6,6 +6,9 @@
  * runs the HUD when the core's folder /machines/<dir>/ has a shell.cfg.
  * Lists and loads game files (.ncr) for the HUD's game list, and reads and
  * writes each game's DIP switch settings file.
+ *
+ * In a build that gives the SD card to the core, the card goes to it after
+ * shell.cfg, and the game list is off.
  */
 
 #include "mcu.h"
@@ -15,6 +18,7 @@
 #define S_HDMISOUND   0x04u
 #define S_SD          0x08u
 #define S_FAT32       0x10u
+#define S_PS2         0x20u   /* mouse on the first PS/2 port, keyboard on the second */
 
 /* rv32i has no multiply instruction; the compiler calls this instead */
 uint32_t __mulsi3(uint32_t a, uint32_t b);
@@ -503,14 +507,18 @@ int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint3
 
 /* key=value line scan: a line that starts with one of the keys and '='
  * sets that setting from the digit after it. */
-static const char *const keys[3] = { "scandoubler=", "50_60hz=", "hdmisound=" };
+#define KEYS 4
+static const char *const keys[KEYS] = { "scandoubler=", "50_60hz=", "hdmisound=", "ps2=" };
+static const uint8_t key_bit[KEYS] = { S_SCANDOUBLER, S_60HZ, S_HDMISOUND, S_PS2 };
 
 static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
 {
     uint32_t lba = cluster_lba(c), n;
-    uint8_t m[3] = { 1, 1, 1 };   /* key still matching this line */
+    uint8_t m[KEYS];              /* key still matching this line */
     uint32_t col = 0;
     int k;
+    for (k = 0; k < KEYS; k++)
+        m[k] = 1;
     for (n = 0; n < size; n++) {
         uint8_t ch;
         if ((n & 511) == 0 && !read_sector(lba++))
@@ -518,17 +526,18 @@ static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
         ch = buf[n & 511];
         if (ch == '\n' || ch == '\r') {
             col = 0;
-            m[0] = m[1] = m[2] = 1;
+            for (k = 0; k < KEYS; k++)
+                m[k] = 1;
             continue;
         }
-        for (k = 0; k < 3; k++) {
+        for (k = 0; k < KEYS; k++) {
             if (!m[k])
                 continue;
             if (keys[k][col] == 0) {
                 if (ch == '0')
-                    set &= ~(1u << k);
+                    set &= ~(uint32_t)key_bit[k];
                 else if (ch == '1')
-                    set |= 1u << k;
+                    set |= key_bit[k];
                 m[k] = 0;
             } else if ((uint8_t)keys[k][col] != ch) {
                 m[k] = 0;
@@ -541,12 +550,11 @@ static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
 
 int main(void)
 {
-    uint32_t set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND;
+    uint32_t set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND | S_PS2;
     uint32_t m = 0, c, size = 0, cfg = 0, folder = 0;
     char dir[12];
     int i;
 
-    SETTINGS = set;
     if (sd_init()) {
         set |= S_SD;
         c = fat_init();
@@ -558,6 +566,8 @@ int main(void)
                 set = read_config(c, size, set);
         }
     }
+    /* the first write also tells the shell that it has the settings: the
+     * PS/2 keyboard starts then, on the pins that S_PS2 gives */
     SETTINGS = set;
 
     /* the core's folder, by the short name the shell holds for it */
@@ -570,6 +580,12 @@ int main(void)
     if (m && (folder = find(m, dir, &size)) && (c = find(folder, "SHELL   CFG", &size)) &&
         read_sector(cluster_lba(c)))
         cfg = size < 512 ? size : 512;
+
+    /* the card to the core: deselected, whatever happened above, and with
+     * eight clocks after that, so it has let go of its data pin */
+    deselect();
+    CONTROL = CTL_SD;
+
     if (cfg)
         hud_run(buf, cfg, folder);
     for (;;)

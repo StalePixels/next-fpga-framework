@@ -25,13 +25,19 @@
 -- x * HDMI_SRC_WIDTH / 720, rounded down. Outside the picture the active
 -- area is black.
 --
+-- When the picture starts well down the HDMI frame, HDMI_FRAME_LINE moves
+-- the frame flag to an earlier core line, so the four lines still hold what
+-- HDMI shows. The flag then comes at the start of that line's HBlank, which
+-- the core must give during VBlank too.
+--
 -- Output: the generator's position (o_h, o_v) and syncs (o_hs_0, o_vs_0),
 -- and one clock later the picture (o_rgb_1, o_de_1) and syncs (o_hs_1,
 -- o_vs_1), for shell_hdmi_out or shell_dvi_out to encode. Syncs are active
 -- low, as CEA-861 480p and 576p need.
 --
--- The four lines and 512 pixels per line are the limits that
--- tools/shelltool.py checks (HDMI_BUFFER_LINES, HDMI_BUFFER_WIDTH).
+-- A line holds 2 ** HDMI_X_BITS pixels: 512, or 1024 for a core with a wider
+-- picture. tools/shelltool.py picks it, and checks the timing against the
+-- four lines (HDMI_BUFFER_LINES).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -66,7 +72,7 @@ end entity;
 architecture rtl of shell_hdmi is
 
    constant LINE_BITS : positive := 2;   -- four lines
-   constant X_BITS    : positive := 9;   -- 512 pixels per line
+   constant X_BITS    : positive := HDMI_X_BITS;
    constant VS_FROM   : natural  := HDMI_V_SYNC_START - 1;
    constant VS_TO     : natural  := HDMI_V_SYNC_END - 1;
 
@@ -74,7 +80,8 @@ architecture rtl of shell_hdmi is
    subtype slot_t   is unsigned(LINE_BITS - 1 downto 0);
    type    buffer_t is array (0 to 2 ** (LINE_BITS + X_BITS) - 1) of std_logic_vector(7 downto 0);
 
-   -- one buffer per colour, 2048 x 8: each fits one 18 Kbit block RAM
+   -- one buffer per colour. With 512-pixel lines, 2048 x 8, each fits one
+   -- 18 Kbit block RAM.
    signal buf_r     : buffer_t := (others => (others => '0'));
    signal buf_g     : buffer_t := (others => (others => '0'));
    signal buf_b     : buffer_t := (others => (others => '0'));
@@ -133,7 +140,6 @@ begin
             if vb_d = '1' and i_vblank = '0' then
                line_v    := (others => '0');
                x_v       := (others => '0');
-               frame_tgl <= not frame_tgl;
             end if;
             if i_hblank = '0' and i_vblank = '0' then
                buf_r(to_integer(line_v & x_v)) <= i_r;
@@ -148,6 +154,39 @@ begin
          end if;
       end if;
    end process;
+
+   -- the frame flag: at the first visible line, or at HDMI_FRAME_LINE
+
+   gen_flag_visible : if HDMI_FRAME_LINE = 0 generate
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            if i_ce_pix = '1' and vb_d = '1' and i_vblank = '0' then
+               frame_tgl <= not frame_tgl;
+            end if;
+         end if;
+      end process;
+   end generate;
+
+   gen_flag_line : if HDMI_FRAME_LINE /= 0 generate
+      signal lines : natural range 0 to HDMI_FRAME_LINE := 0;   -- since the first visible one
+   begin
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            if i_ce_pix = '1' then
+               if vb_d = '1' and i_vblank = '0' then
+                  lines <= 0;
+               elsif hb_d = '0' and i_hblank = '1' and lines /= HDMI_FRAME_LINE then
+                  lines <= lines + 1;
+                  if lines = HDMI_FRAME_LINE - 1 then
+                     frame_tgl <= not frame_tgl;
+                  end if;
+               end if;
+            end if;
+         end if;
+      end process;
+   end generate;
 
    ------------------------------------------------------------------
    -- frame start into the HDMI clock domain
@@ -228,9 +267,12 @@ begin
             -- next source pixel: racc holds h * HDMI_X_STEP mod HDMI_X_WRAP
             if racc >= HDMI_X_WRAP - HDMI_X_STEP then
                racc <= racc + HDMI_X_STEP - HDMI_X_WRAP;
-               rx   <= rx + 1;
+               rx   <= rx + HDMI_X_SKIP + 1;
             else
                racc <= racc + HDMI_X_STEP;
+               if HDMI_X_SKIP /= 0 then
+                  rx <= rx + HDMI_X_SKIP;
+               end if;
             end if;
          end if;
       end if;

@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Sourced by the board build scripts. Sets:
+#   gen_files    the packages and the clock module that the tool writes to
+#                build/gen for this core and this board
+#   core_files   the core's HDL files, listed in build/gen/sources.txt
 #   shell_files  the shell's HDL files that every board uses. SERV's
 #                serv_rf_ram_if.v is not in it: Vivado takes the upstream
 #                file, ISE the copy in shell/serv_ise (tools/serv_ise.py).
-#   core_files   the generated packages in build/gen (core_build_pkg,
-#                shell_video_pkg, shell_audio_pkg, shell_input_pkg,
-#                shell_hud_pkg) and the
-#                core's HDL files
-#                listed in build/gen/sources.txt
-# Needs core_dir and shell_dir set first.
+#   data_files   the core's memory files, listed in build/gen/data.txt
+#   constraint_files  the pin files of the shell's parts in this build, then
+#                the core's own for this board
+# gen_files, core_files, shell_files in that order is a compile order.
+# Needs core_dir, shell_dir and board set first.
 
 set shell_files [list \
    $shell_dir/upstream/debounce.vhd \
@@ -26,6 +28,7 @@ set shell_files [list \
    $shell_dir/common/shell_hdmi_out.vhd \
    $shell_dir/common/shell_audio.vhd \
    $shell_dir/common/shell_audio_dac.vhd \
+   $shell_dir/common/shell_ps2_ports.vhd \
    $shell_dir/common/shell_ps2_keys.vhd \
    $shell_dir/common/shell_matrix_keys.vhd \
    $shell_dir/common/shell_key_table.vhd \
@@ -43,18 +46,71 @@ set shell_files [list \
    $shell_dir/common/shell_mcu_program_pkg.vhd \
    $shell_dir/common/shell_mcu.vhd \
    $shell_dir/common/shell_ioctl.vhd \
+   $shell_dir/common/shell_sram.vhd \
+   $shell_dir/common/shell_sd.vhd \
+   $core_dir/build/gen/shell_core.vhd \
    $shell_dir/common/shell_main.vhd \
 ]
 
 set gen_dir $core_dir/build/gen
-if {![file exists $gen_dir/sources.txt]} {
-   error "$gen_dir/sources.txt not found: run tools/shelltool.py prepare $core_dir first"
+if {![file exists $gen_dir/build.txt]} {
+   error "$gen_dir/build.txt not found: run tools/shelltool.py prepare $core_dir first"
 }
-set core_files [list $gen_dir/core_build_pkg.vhd $gen_dir/shell_video_pkg.vhd \
-   $gen_dir/shell_audio_pkg.vhd $gen_dir/shell_input_pkg.vhd $gen_dir/shell_hud_pkg.vhd]
-set f [open $gen_dir/sources.txt r]
-foreach line [split [read $f] "\n"] {
-   set line [string trim $line]
-   if {$line ne ""} { lappend core_files [file normalize [file join $core_dir $line]] }
+
+proc read_lines {path} {
+   set out {}
+   set f [open $path r]
+   foreach line [split [read $f] "\n"] {
+      set line [string trim $line]
+      if {$line ne ""} { lappend out $line }
+   }
+   close $f
+   return $out
 }
-close $f
+
+# files listed one a line, relative to the core's directory
+proc read_files {path} {
+   global core_dir
+   set out {}
+   foreach line [read_lines $path] {
+      lappend out [file normalize [file join $core_dir $line]]
+   }
+   return $out
+}
+
+# build.txt: "part <name>" for each part in this build, and one line for each
+# build setting
+set parts {}
+array set settings {cost_table ""}
+foreach line [read_lines $gen_dir/build.txt] {
+   if {[lindex $line 0] eq "part"} {
+      lappend parts [lindex $line 1]
+   } else {
+      set settings([lindex $line 0]) [lindex $line 1]
+   }
+}
+proc has_part {name} {
+   global parts
+   return [expr {[lsearch -exact $parts $name] >= 0}]
+}
+
+set gen_files [list $gen_dir/core_build_pkg.vhd $gen_dir/shell_video_pkg.vhd \
+   $gen_dir/shell_audio_pkg.vhd $gen_dir/shell_input_pkg.vhd $gen_dir/shell_hud_pkg.vhd \
+   $gen_dir/shell_parts_pkg.vhd $gen_dir/$board/shell_sram_pkg.vhd \
+   $gen_dir/$board/shell_clocks.vhd]
+set core_files [read_files $gen_dir/sources.txt]
+set data_files [read_files $gen_dir/data.txt]
+
+# shell/boards/<board>/parts/<part>.ucf or .xdc
+proc part_constraints {} {
+   global shell_dir board parts
+   set out {}
+   foreach name $parts {
+      foreach ext {ucf xdc} {
+         set f $shell_dir/boards/$board/parts/$name.$ext
+         if {[file exists $f]} { lappend out $f }
+      }
+   }
+   return $out
+}
+set constraint_files [concat [part_constraints] [read_files $gen_dir/$board/constraints.txt]]

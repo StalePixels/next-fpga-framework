@@ -6,9 +6,11 @@ The shell wraps each board so a core never sees a pin. A core gives the shell Mi
 
 | Board | FPGA | Toolchain | Bitstream |
 |---|---|---|---|
-| Next KS1 (Issue 2) | `xc6slx16` | Xilinx ISE 14.7 | `core.bit` |
+| Next KS1 (Issue 2) | `xc6slx16` | Xilinx ISE 14.7 | `core.bit`, `core-vga.bit` or `core-hdmi.bit` |
 | Next KS2 (Issue 4) | `xc7a15tcsg324-1` | Vivado 2022.2 | `core2.bit` |
 | Next KS3 (Issue 5) | `xc7a35tcsg324-2` | Vivado 2022.2 | `core3.bit` |
+
+On the KS1, a build with both VGA and HDMI is `core.bit`, one with VGA alone `core-vga.bit`, and one with HDMI alone `core-hdmi.bit`.
 
 ## Layout
 
@@ -28,6 +30,7 @@ shell/
     shell_audio.vhd       core audio to 48 kHz samples, sample rate converter
     shell_audio_dac.vhd   delta-sigma DAC for the analogue outputs
     shell_keys_pkg.vhd    key numbers, the matrix map, combos, the pad view map
+    shell_ps2_ports.vhd   the Next's two PS/2 ports: keyboard and mouse
     shell_ps2_keys.vhd    PS/2 keyboard receiver
     shell_matrix_keys.vhd matrix scan and NMI combos
     shell_key_table.vhd   key-state table and the views
@@ -35,14 +38,18 @@ shell/
     shell_mcu.vhd         the microcontroller: SERV, RAM, SPI, counter, settings, HUD control
     shell_hud.vhd         the HUD overlay and its memory
     shell_ioctl.vhd       the core side of the download port
+    shell_sram.vhd        the core's SRAM port
+    shell_sd.vhd          the SD card's handover to the core
     shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
   upstream/             files copied unchanged from the ZX Spectrum Next core
     serv/                 SERV, copied unchanged
   serv_ise/             ISE copy of the SERV file that uses $clog2 (tools/serv_ise.py)
   boards/
-    issue2/             board top, pin file (.ucf) and ISE build script
+    issue2/             board top, pin file (.ucf) and ISE build scripts
     issue4/             board top, pin file (.xdc) and Vivado build script
     issue5/             board top, pin file (.xdc) and Vivado build script
+    issueN/parts/       pin timing for the SRAM port and the SD card, used only
+                        in a build that has them
     shell_files.tcl     the file list the build scripts share
     vivado_build.tcl    the Vivado build, used by issue4 and issue5
 tools/
@@ -74,12 +81,32 @@ A core is one `core_top` entity with MiSTer-style signals, a `core.ini` build de
 - the HUD menu, game files loaded through the download port, and DIP switches (HUD, Game files, DIP switches);
 - RESET, and the reboot to the Next (RESET).
 
+A core can ask for more in `core.ini`. Each part is in the bitstream, and has its ports on `core_top`, only when a core asks for it:
+
+- the board's SRAM (SRAM);
+- the SD card (SD card);
+- the PS/2 port that the keyboard does not use, for a mouse (Mouse port).
+
+A core can also leave out VGA or HDMI (Video), and have the matrix keyboard type the symbols printed on its keys on a PC (PC symbols).
+
 ## Starting a new core
 
 1. Copy `cores/kitchensink/` to a new folder under `cores/`, and delete its `tests/` folder.
 2. In `core.ini`, set `[core]`: the name, version and SD card folder (`dir`), the information keys for `core.cfg`, and `games = yes` if the core loads game files. Set `[clocks]`, `[video]`, `[audio]` and `[input]` for the core, and list its HDL files in `[sources]`.
 3. Replace `rtl/kitchensink.vhd` with the core's own `core_top`, with the ports in The core interface. A port the core does not use stays in the entity and is left unread, or driven to 0.
-4. Prepare and build as in Building a core, with the new folder in place of `cores/kitchensink`.
+4. To turn a part on, add its section or key to `core.ini` and its ports to `core_top`. Do both: the build fails when `core.ini` asks for a part and `core_top` does not have its ports, or the other way round. For the SRAM port:
+
+   ```
+   [clocks]
+   sys = 24
+   mem = 100
+
+   [sram]
+   clock = mem
+   ```
+
+   `core_top` then has `sram_ready` to `sram_dout` from The core interface, and drives them on `clk(1)`, the second clock listed.
+5. Prepare and build as in Building a core, with the new folder in place of `cores/kitchensink`.
 
 The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg` and `shell.cfg`. Game files come from `shelltool.py ncr`.
 
@@ -101,6 +128,10 @@ vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchens
 
 To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio. The build scripts then build that variant into the same places.
 
+When timing is not met, or a clock is over a limit of the part, the script says so and ends with an error. The bitstream and the reports are there all the same. When there is no bitstream, that is an error too.
+
+The Issue 2 build runs ISE in a second process, `project.tcl`, because `xtclsh` can crash as it exits after a good build. `build.tcl` goes by the files that ISE leaves.
+
 The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg` and `shell.cfg` that the tool writes there. The folder's contents go in the core's folder on the SD card, `/machines/<dir>/`. Each build script makes a fresh project in `cores/kitchensink/build/<board>/` (`issue2.xise`, `issue4.xpr`, `issue5.xpr`), which opens in ISE Project Navigator or the Vivado GUI.
 
 ## The preprocessing tool
@@ -110,26 +141,31 @@ The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg` and
 - `core_build_pkg.vhd`: the `core_build_pkg` package, with `CORE_CLOCKS` (the number of core clocks), `CORE_CLOCK_HZ` (their rates) and `AUDIO_SAMPLE_RATE`.
 - `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing.
 - `shell_audio_pkg.vhd`: whether HDMI audio and the sample rate converter are in, and the rate the shell takes the core's samples at.
-- `shell_input_pkg.vhd`: the keyboard views and the NMI setting.
+- `shell_input_pkg.vhd`: the keyboard views, PC symbols, the NMI setting and the mouse port.
+- `shell_parts_pkg.vhd`: whether VGA, HDMI, the SRAM port and the SD card for the core are in the build.
 - `shell_hud_pkg.vhd`: where the HUD sits in the core's picture, and the core's folder name.
 - `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below, and the board's constant HDMI packets (`shell_packets_pkg`).
-- `sources.txt`: the core's HDL files, for the build scripts.
-- `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, and the HDMI audio N and CTS.
+- `issue2/shell_sram_pkg.vhd` and the same for `issue4` and `issue5`: the SRAM port's access times on that board, in clocks.
+- `issue2/constraints.txt` and the same for `issue4` and `issue5`: the core's constraint files for that board.
+- `shell_core.vhd`: the `shell_core` entity, which the shell instantiates. It connects the shell to the ports this core's `core_top` has.
+- `sources.txt` and `data.txt`: the core's HDL files and memory files, for the build scripts.
+- `build.txt`: the parts in the build and the `[build]` settings, for the build scripts.
+- `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, the HDMI audio N and CTS, and the SRAM port's access times.
 
 It also writes into `<core-dir>/build/out/`:
 
 - `shell.cfg`, the shell's config file for the core's folder on the SD card (see HUD);
-- `core.cfg`, the Next firmware's file: `name=` and the information keys `maker=`, `year=`, `copyright=`, `licence=` and `author=` from `[core]`, each only when set.
+- `core.cfg`, the Next firmware's file: `name=` and the information keys `maker=`, `year=`, `copyright=`, `licence=` and `author=` from `[core]`, each only when set, then the lines of `[core] firmware`.
 
-Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error.
+Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error. So does a clock above the limit of the board's clock buffers (Hardware and tool limits).
 
-The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logic, the HDMI pixel clock and five times it for the serialiser, and on Issue 5 a copy of the video clock delayed 3 ns for the VGA DAC. One more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. On the Spartan-6 the HDMI pixel clock runs about 0.5 ns behind the serialiser clock, which gives the path from the TMDS encoders to the serialiser hold margin. The tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error.
+The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logic, the HDMI pixel clock and five times it for the serialiser, and on Issue 5 a copy of the video clock delayed 3 ns for the VGA DAC. A build with no HDMI has no HDMI clocks, and one with no VGA has no DAC clock. One more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. On the Spartan-6 the HDMI pixel clock runs about 0.5 ns behind the serialiser clock, which gives the path from the TMDS encoders to the serialiser hold margin. The tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error.
 
 For HDMI audio the tool uses N = 6144, the HDMI recommendation for 48 kHz, and the whole CTS nearest to f_pixel × N / (128 × 48000). Audio samples go out at f_pixel × N / (128 × CTS), which is the rate the display rebuilds from N and CTS. That rate is within a few parts per million of 48 kHz.
 
 ## The build description
 
-`core.ini` has six sections:
+`core.ini` has six sections that every core needs:
 
 ```
 [core]
@@ -162,17 +198,105 @@ files =
     rtl/kitchensink.vhd
 ```
 
-`[core]` gives the core's name and version, which the HUD shows, the information keys for `core.cfg`, and `dir`, the core's folder on the SD card, `/machines/<dir>/`. `dir` is 1 to 8 letters, digits, `_` or `-`, because the microcontroller finds the folder by its FAT short name. The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`. `games = yes` puts the game list in the HUD menu; without it there is none.
+An option is read only from the section and key below. The tool ignores a key it does not know, so check the spelling of a new one. A value outside the ones listed, or a missing key with no default, stops the tool with an error that names the section and key.
 
-`[clocks]` lists rates in MHz. Each becomes one bit of the core's `clk` port, in the order listed. The video signals run on the first clock.
+`[core]`: what the core is called and where it lives.
 
-`[video]` is the core's video timing: the pixel rate in MHz (the rate of `ce_pix`), the total pixels per line and lines per frame, and the visible part of each. The first clock must be a whole multiple, 2 or more, of the pixel rate. The visible width can be up to 512 pixels. The visible picture must be at least 256 × 192 pixels, the size of the HUD.
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `name` | text | none, required | The name in the HUD and in `core.cfg` |
+| `version` | text | none, required | The version in the HUD |
+| `dir` | 1 to 8 letters, digits, `_` or `-` | none, required | The core's folder on the SD card, `/machines/<dir>/`. The microcontroller finds it by its FAT short name. |
+| `games` | `yes`, `no` | `no` | The game list in the HUD menu |
+| `maker`, `year`, `copyright`, `licence`, `author` | one line of text | not written | Information keys for `core.cfg` |
+| `firmware` | one entry a line | none | Lines for `core.cfg`, copied in order after the information keys |
 
-`[audio]` gives the rate in Hz at which the core gives audio samples, whether the shell's sample rate converter takes them (`converter`), and whether HDMI carries audio (`hdmi`), each `yes` or `no`. Without the converter the rate is 48000. Either way, the first clock must be a whole multiple of the rate. Without HDMI audio, HDMI is video only in DVI coding, with no data islands, and the analogue outputs still carry the audio.
+The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`. `firmware` holds the Next firmware's loading lines, for example:
 
-`[input]` lists the keyboard views the core uses (`views`, any of `matrix`, `event` and `pad`), and whether NMI pressed and released alone reaches the core (`nmi = core`) or stays with the shell (`nmi = shell`).
+```
+[core]
+firmware =
+    resource=rom.bin,8
+    config=15,0
+```
 
-`[sources]` lists the core's HDL files relative to the core's directory.
+The SRAM page in a `resource=`, `userfile=` or `config=` line is 0 to 15, and a file must end by page 15 (Hardware and tool limits). A higher page number stops the tool with an error. The tool does not check where a file ends.
+
+`[clocks]`: one line for each clock of the core, a name of the core's choice and a rate in MHz. Each becomes one bit of the core's `clk` port, in the order listed. The video signals run on the first. Clocks with the same rate share a PLL output, and one PLL makes them all, so they are in step with each other.
+
+`[video]`: the core's video timing and the outputs in the build.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `pixel_rate` | MHz | none, required | The rate of `ce_pix`. The first clock is a whole multiple of it, 2 or more. |
+| `h_total`, `v_total` | pixels, lines | none, required | The whole line and the whole frame, blanking included |
+| `h_visible`, `v_visible` | pixels, lines | none, required | The visible part. At least 256 × 192, the size of the HUD. With HDMI, at most 1024 pixels, and at most 480 lines for a core of 55 Hz or more or 576 for a slower one. |
+| `vga` | `yes`, `no` | `yes` | VGA in the build |
+| `hdmi` | `yes`, `no` | `yes` | HDMI in the build. At least one of the two is `yes`. |
+
+`[audio]`: the core's audio.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `sample_rate` | Hz | none, required | The rate at which the core gives audio samples |
+| `hdmi` | `yes`, `no` | `no` | HDMI carries audio. Without it HDMI is video only, in DVI coding. In a build with no HDMI it does nothing. |
+| `converter` | `yes`, `no` | `no` | The shell's sample rate converter takes the core's samples for HDMI audio. Without HDMI audio it does nothing. |
+
+With HDMI audio, the first clock is a whole multiple of `sample_rate`, and without the converter `sample_rate` is 48000. Without HDMI audio, `sample_rate` can be any whole number: the shell uses it only for `AUDIO_SAMPLE_RATE`.
+
+`[input]`: the keyboard, NMI and the mouse port.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `views` | any of `matrix`, `event`, `pad` | none | The keyboard views in the build (Views) |
+| `symbols` | `yes`, `no` | `no` | The matrix keyboard gives a PC with a US layout what its keys have printed on them (PC symbols). Needs the `event` view, and excludes the `matrix` view. |
+| `nmi` | `core`, `shell` | `shell` | Where NMI pressed and released alone goes |
+| `mouse` | `yes`, `no` | `no` | The PS/2 port that the keyboard does not use goes to the core (Mouse port) |
+
+`[sources]`: the core's files, relative to the core's directory, separated by spaces or lines.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `files` | HDL files | none, required | VHDL and Verilog |
+| `data` | memory files | none | The files that `$readmemh` and `$readmemb` load. The HDL names such a file with no folder, so two of them cannot have the same name. |
+| `order` | `auto`, `listed` | `auto` | `listed`: Vivado compiles the files in the order given, so a file comes after the files it needs |
+
+`` `default_nettype none `` in a Verilog file also holds for the files compiled after it, until another file changes it. Vivado's own order can then put such a file before one that needs the default, and that file fails. `order = listed` is the cure. ISE picks its own order and has no such setting.
+
+On Issue 2, a small memory with start-up contents needs care (Hardware and tool limits).
+
+The other sections are optional. Each turns something on or changes the build:
+
+```
+[sram]
+clock = mem
+
+[sd]
+core = yes
+
+[constraints]
+issue2 = pins2.ucf
+issue4 = pins4.xdc
+issue5 = pins5.xdc
+
+[build]
+effort = high
+cost_table = 6
+```
+
+| Section and key | Values | Default | Meaning |
+|---|---|---|---|
+| `[sram] clock` | a name from `[clocks]` | none, required in the section | The SRAM port, on that clock (SRAM). With no `[sram]` section there is no port. |
+| `[sd] core` | `yes`, `no` | `no` | The SD card goes to the core (SD card). Excludes `[core] games`. |
+| `[constraints] issue2`, `issue4`, `issue5` | constraint files | none | The core's own constraint files for that board, added after the shell's |
+| `[build] effort` | `normal`, `high` | `normal` | Issue 2 only. `high` sets XST, MAP and PAR to High effort, and MAP and PAR to the extra effort "Continue on Impossible". |
+| `[build] cost_table` | 1 to 100 | ISE's own | Issue 2 only. The placer's start point. Another value gives another placement, which can meet timing when one does not. |
+
+These cannot go together, and the tool stops with an error:
+
+- `[video] vga = no` and `hdmi = no`
+- `[core] games = yes` and `[sd] core = yes`
+- `[input] symbols = yes` and the `matrix` view, or `symbols = yes` with no `event` view
 
 ## The core interface
 
@@ -217,16 +341,68 @@ entity core_top is
 end entity;
 ```
 
-- `reset` is high while the clocks start and after a short press of RESET. It is synchronous to `clk(0)`.
-- The video signals follow MiSTer and are synchronous to `clk(0)`. HSync and VSync are active high. A core with fewer colour bits ties the low bits to zero.
-- `ce_pix` pulses once every `clk(0)` rate / `pixel_rate` cycles, as `core.ini` gives.
-- HBlank and VBlank mark the visible area that `core.ini` gives. The first visible line after VBlank is the start of the core's frame for the HDMI frame lock.
-- `AUDIO_L` and `AUDIO_R` follow MiSTer: 16 bits each, signed when `AUDIO_S` is 1 and unsigned when it is 0. They are synchronous to `clk(0)`.
-- The input signals are synchronous to `clk(0)`; see Input.
-- `settings` is synchronous to `clk(0)`; see Machine settings.
-- The `ioctl_*` signals are the download port, synchronous to `clk(0)`; see Game files.
+Every core has these ports. All are synchronous to `clk(0)`, whatever other clocks the core has.
+
+| Port | Meaning |
+|---|---|
+| `clk` | The clocks of `[clocks]`, in order. They run before `reset` goes low. |
+| `reset` | 1 while the clocks start, for 2 ms after a short press of RESET, for 20 ms after the HUD's Reset core, and while a game file loads |
+| `ce_pix` | 1 for one clock in every (`clk(0)` rate / `pixel_rate`) |
+| `R`, `G`, `B` | Colour. A core with fewer bits ties the low bits to 0. |
+| `HSync`, `VSync` | Active high |
+| `HBlank`, `VBlank` | 1 outside the visible part that `core.ini` gives. The first visible line after VBlank starts the core's frame for HDMI. |
+| `AUDIO_L`, `AUDIO_R` | The audio, signed when `AUDIO_S` is 1 and unsigned when it is 0 |
+| `joystick_0`, `joystick_1` | The left and right pad (Pads) |
+| `ps2_key` | The `event` view |
+| `keyb_row`, `keyb_col` | The `matrix` view |
+| `nmi_press` | 1 for 20 ms after NMI alone, with `nmi = core` |
+| `settings` | The Next's machine settings (Machine settings) |
+| `ioctl_*` | The download port (Game files) |
+
+The core does not wait for the SD card: `reset` goes low as soon as the clocks run, and the machine settings come later.
+
+A core that asks for a part has the part's ports too. A core that does not ask for it leaves them out:
+
+```vhdl
+      -- [sram], on the clock it names
+      sram_ready : in  std_logic;
+      sram_req   : out std_logic;
+      sram_we    : out std_logic;
+      sram_addr  : out std_logic_vector(20 downto 0);
+      sram_be    : out std_logic_vector(1 downto 0);
+      sram_din   : out std_logic_vector(15 downto 0);
+      sram_done  : in  std_logic;
+      sram_dout  : in  std_logic_vector(15 downto 0);
+
+      -- [sd] core = yes
+      sd_grant : in  std_logic;
+      sd_cs_n  : out std_logic;
+      sd_sclk  : out std_logic;
+      sd_mosi  : out std_logic;
+      sd_miso  : in  std_logic;
+
+      -- [input] mouse = yes
+      ps2_b_clk_i   : in  std_logic;
+      ps2_b_dat_i   : in  std_logic;
+      ps2_b_clk_low : out std_logic;
+      ps2_b_dat_low : out std_logic
+```
+
+The ports of a part have their own clock and their own reset behaviour:
+
+| Ports | Clock | On a core reset |
+|---|---|---|
+| `sram_*` | the clock `[sram]` names | An access that has started finishes |
+| `sd_grant` | `clk(0)` | Does not change |
+| `sd_cs_n`, `sd_sclk`, `sd_mosi` | the core's choice | The core's own |
+| `sd_miso`, `ps2_b_clk_i`, `ps2_b_dat_i` | none: straight from the pins | |
+| `ps2_b_clk_low`, `ps2_b_dat_low` | the core's choice | The core's own |
+
+See SRAM, SD card and Mouse port.
 
 ## Video
+
+`core.ini` `[video]` `vga` and `hdmi` choose the outputs. Without VGA there is no scan doubler: the colour pins are black and both syncs are high. Without HDMI there is no line buffer, encoder, serialiser or HDMI clock, and the board top releases the HDMI pins.
 
 The VGA port is RGB333: the shell takes the top three bits of each channel and sends black during HBlank and VBlank. The scan doubler follows the Next's `scandoubler` setting (see Machine settings). When on, it stores each line and sends it twice at twice the pixel rate, so 15 kHz video leaves the VGA port at 31 kHz with the same frame rate. A line holds up to 1024 pixels, blanking included. When off, the VGA port carries the core's video at its own line rate. VGA syncs are active low.
 
@@ -236,10 +412,11 @@ Issue 2 and Issue 4 drive three resistor-ladder bits per channel. Issue 5 drives
 
 HDMI carries full 24-bit colour. With HDMI audio on it is in HDMI coding: each active line starts with a video preamble and guard band, and each line has a data island in its horizontal blanking. With HDMI audio off it is in DVI coding: video and syncs only. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
 
-- The core's visible pixels go into a four-line buffer in block RAM.
+- The core's visible pixels go into a four-line buffer in block RAM. A line of the buffer is 512 pixels, or 1024 for a core with a visible width above 512.
 - Each core line shows on a whole number of HDMI lines, centred vertically.
-- Across the 720 active pixels, each HDMI pixel shows the nearest core pixel to its left, so the picture fills the width.
+- Across the 720 active pixels, each HDMI pixel shows the nearest core pixel to its left, so the picture fills the width. A core line of more than 720 pixels loses some of them.
 - The HDMI frame waits in its back porch for each core frame. Its pixel clock runs a few parts per million fast, so the wait adds a few pixels to one blanking line, and each HDMI frame lasts exactly one core frame. The refresh rate is the core's frame rate.
+- When the picture starts well down the HDMI frame, as 200 lines do in 480, the HDMI frame waits for a line before the core's first visible one. The shell counts HBlank to find it, so HBlank must come on every line, VBlank included. The tool picks the line, and `clocks.txt` and `shell_video_pkg.vhd` give the result.
 - When a core frame starts away from the wait point, at power-on or after a core restarts its video, the next HDMI frame starts early and is then locked.
 - When no core frame comes within one HDMI line of waiting, the HDMI frame carries on, so the display keeps a signal while a core is held in reset.
 
@@ -249,14 +426,17 @@ Every packet in the second slot is constant for a build. The tool encodes each o
 
 ## Audio
 
-The shell sends the core's audio at 48 kHz to the left and right analogue outputs, and to HDMI when HDMI audio is on.
+The analogue outputs carry the core's audio in every build. They come from a first-order delta-sigma DAC per channel, through the board's RC filter. The internal speaker pin stays at its idle level.
+
+Without HDMI audio, the DACs take `AUDIO_L` and `AUDIO_R` on every `clk(0)`, at whatever rate the core changes them.
+
+With HDMI audio, the shell sends the core's audio at 48 kHz to HDMI and to the DACs, which then run on the HDMI pixel clock.
 
 - Each output sample is a request from the HDMI side to the core side, at the rate HDMI audio uses, f_pixel × N / (128 × CTS).
 - Without the converter, the shell takes `AUDIO_L` and `AUDIO_R` once per core sample, at a fixed point in the core's own timing, into a four-sample queue kept two deep, and each request takes the next. This rate and a core's own 48 kHz differ by a few parts per million. When that difference adds up to a whole sample, one sample repeats (queue empty) or drops (queue full): for Kitchen Sink, about every 2 to 5 seconds.
 - With the converter, the shell takes `AUDIO_L` and `AUDIO_R` at the core's sample rate and gives each request the straight line between the last two of those samples. The output runs one core sample behind.
 - HDMI audio is 2-channel 16-bit PCM in IEC 60958 frames, with consumer channel status for 48 kHz.
 - The Next's `hdmisound` setting 0 mutes HDMI audio: the samples sent are zero. The analogue outputs keep the audio.
-- The analogue outputs come from a first-order delta-sigma DAC per channel, clocked at the HDMI pixel clock, through the board's RC filter. The internal speaker pin stays at its idle level.
 
 ## Input
 
@@ -273,13 +453,13 @@ Bits 31 to 12 are 0.
 
 ### Keyboard
 
-The matrix keyboard and a PS/2 keyboard feed one key-state table. A key is numbered by its PS/2 scan code set 2 code, plus 256 for codes after E0: bits 8 to 0 of MiSTer's `ps2_key`. A key is down while it is down on either keyboard. Each matrix position has the number of the PS/2 key the ZX Spectrum Next core pairs it with: CAPS SHIFT is left Shift, SYMBOL SHIFT left Ctrl, EXTEND left Alt, GRAPH right Alt, TRUE VIDEO Tab, INV VIDEO `\`, BREAK Esc, EDIT `` ` ``, DELETE Backspace, and the cursor keys, CAPS LOCK and `;` `"` `,` `.` their PS/2 keys. `shell/common/shell_keys_pkg.vhd` has the full map.
+The matrix keyboard and a PS/2 keyboard feed one key-state table. A key is numbered by its PS/2 scan code set 2 code, plus 256 for codes after E0: bits 8 to 0 of MiSTer's `ps2_key`. A key is down while it is down on either keyboard. Each matrix position has the number of the PS/2 key the ZX Spectrum Next core pairs it with: CAPS SHIFT is left Shift, SYMBOL SHIFT left Ctrl, EXTEND left Alt, GRAPH right Alt (`symbols = yes` changes these three), TRUE VIDEO Tab, INV VIDEO `\`, BREAK Esc, EDIT `` ` ``, DELETE Backspace, and the cursor keys, CAPS LOCK and `;` `"` `,` `.` their PS/2 keys. `shell/common/shell_keys_pkg.vhd` has the full map.
 
 Combos: with NMI held, the digits 1 to 9 and 0 on the matrix give F1 to F10. While NMI is held as the modifier, neither NMI nor the digit reaches the table; the function key goes up when either key is released, whichever is first.
 
 `core.ini` `[input] nmi`: with `core`, NMI pressed and released alone gives `nmi_press`, high for 20 ms. With `shell`, the shell keeps it and `nmi_press` stays 0.
 
-The matrix is scanned every 5 ms, and a key changes when two scans agree. PS/2 is receive only.
+The matrix is scanned every 5 ms, and a key changes when two scans agree. The Next's `ps2` setting gives the PS/2 keyboard's pins (PS/2 ports).
 
 The keyboard path is in every bitstream, whatever views the core uses: the HUD menu reads the arrow keys, Enter and Space from the table.
 
@@ -290,6 +470,133 @@ The keyboard path is in every bitstream, whatever views the core uses: the HUD m
 - `matrix`: the Next's 8 × 7 matrix, as the core reads a keyboard. The core drives `keyb_row` low for the rows it reads; `keyb_col` reads low for each column with a key down in a selected row. Columns 0 to 4 are the Spectrum keys, 5 and 6 the Next's extra keys. Without the view, `keyb_col` reads all 1.
 - `event`: `ps2_key` in MiSTer's format: bit 10 changes at each event, bit 9 is 1 for down, bits 8 to 0 are the key number. Without the view, `ps2_key` is 0.
 - `pad`: keyboard keys merged into `joystick_0`: the arrow keys (the Next's own and PS/2) on bits 0 to 3, Space on bit 4.
+
+### PC symbols
+
+With `core.ini` `[input] symbols = yes`, the matrix keyboard gives the `event` view the keys of a PC with a US layout, so that a PC core types what the Next's keys have printed on them. It changes the matrix alone: a PS/2 keyboard keeps its own layout. The pad view and the HUD menu work as without it.
+
+SYMBOL SHIFT with a key gives:
+
+| Keys | With SYMBOL SHIFT |
+|---|---|
+| `1` `2` `3` `4` `5` `6` `7` `8` `9` `0` | `!` `@` `#` `$` `%` `&` `'` `(` `)` `_` |
+| `Q` `W` `E` `R` `T` `Y` `U` `I` `O` `P` | nothing, nothing, nothing, `<` `>` `[` `]`, nothing, `;` `"` |
+| `A` `S` `D` `F` `G` `H` `J` `K` `L` | `~` `\|` `\` `{` `}` `^` `-` `+` `=` |
+| `Z` `X` `C` `V` `B` `N` `M` | `:`, nothing, `?` `/` `*` `,` `.` |
+| DELETE | the PC's Delete key |
+
+`Q`, `W` and `E` have the two-character symbols `<=`, `<>` and `>=`, and `X` has the pound sign. A US layout has no key for them.
+
+| Keys | PC key |
+|---|---|
+| CAPS SHIFT | left Shift |
+| SYMBOL SHIFT alone | nothing |
+| EXTEND | left Ctrl |
+| GRAPH | left Alt |
+| DELETE | Backspace |
+| EXTEND + GRAPH + DELETE | Ctrl + Alt + Delete |
+| NMI + `1` to `9`, `0` | F1 to F10 |
+| NMI + SYMBOL SHIFT + `1`, `2` | F11, F12 |
+| the other extra keys | as without the option. The `"` key gives the PC's `'` key, so CAPS SHIFT with it gives `"`. |
+
+- A symbol has the Shift that it needs, whatever CAPS SHIFT does: the shell sends Shift down or up before the symbol's key. Shift stays that way while the key is down, because a held key repeats, and goes back when the key goes up or another key goes down.
+- The key that goes up is the one that went down, in whatever order SYMBOL SHIFT and the key are released.
+- The Shift events are left Shift, key 0x12.
+- Two events are at least two clocks of `clk(0)` apart.
+
+### PS/2 ports
+
+The Next's PS/2 socket carries two ports, on two pairs of pins. The Next's `ps2` setting says which pair has the keyboard and which the mouse, as on the ZX Spectrum Next core:
+
+| `ps2` | First pair (clock, data) | Second pair (pin 6, pin 2) |
+|---|---|---|
+| 0 | keyboard | mouse |
+| 1 | mouse | keyboard |
+
+The shell follows the setting in every build. A core never sees it, and never exchanges the ports itself.
+
+- The setting is 1 until the shell has read the machine settings, and stays 1 when the file or the key is missing. 1 is also the default of the Next's firmware.
+- The shell takes no PS/2 key before it has read the setting, and then waits for the keyboard's clock to rest for 16 ms. So a change of pair gives no false key. The matrix keyboard works from the start.
+- The shell only listens to the keyboard.
+
+### Mouse port
+
+`core.ini` `[input] mouse = yes` gives the core the port that the keyboard does not use.
+
+- `ps2_b_clk_i` and `ps2_b_dat_i` are the levels at the pins. They are asynchronous, so the core synchronises them.
+- `ps2_b_clk_low` and `ps2_b_dat_low` at 1 pull their pin low, and at 0 release it. The board has pull-ups.
+- The port can change pins once, a moment after the core starts, when the shell has read the setting. A mouse that the core set up before that has to be set up again. A core that has the SD card can wait for `sd_grant`, which comes later.
+
+## SRAM
+
+`core.ini` `[sram]` gives the core one 16-bit SRAM port, the same on every board. The core arbitrates between its own users.
+
+| Board | SRAM | Word address bits |
+|---|---|---|
+| Issue 2 | four sockets for 512 KB chips, 1 MB or 2 MB fitted | 18 to 0, or 19 to 0 with 2 MB |
+| Issue 4 | IS61WV102416FBLL, 2 MB | 19 to 0 |
+| Issue 5 | IS61WV204816BLL-10, 4 MB | 20 to 0 |
+
+The shell ignores the address bits a board does not have.
+
+One access, from its request to its answer:
+
+1. The core sets `sram_we`, `sram_addr`, `sram_be` and `sram_din`, and raises `sram_req`. It holds them until a clock edge where `sram_ready` is 1. The access starts at that edge, and the port has taken all of them.
+2. `sram_ready` is 0 while the access runs, and 1 again in its last clock. A request that waits then starts with no gap.
+3. `sram_done` is 1 for one clock, R clocks after the start for a read and W clocks for a write. For a read, `sram_dout` has the word from that clock until the next read ends.
+
+The `sram_done` of an access can come when the next access has already started: with no gap between them, it comes in the first clock of the next one. So a core must not take `sram_done` as the end of the access it has just started. A core with one user of the SRAM can wait for `sram_done` before its next request. A core with more keeps a note of whose access it started, and gives `sram_done` and `sram_dout` to the user of the access before.
+
+- `sram_we` is 1 for a write. `sram_addr` counts 16-bit words.
+- `sram_be` picks the bytes to write: bit 0 for bits 7 to 0, bit 1 for bits 15 to 8. A read gives both bytes.
+- `sram_ready` comes from registers through a little logic, and `sram_req` can depend on it in the same clock. The request goes straight to the registers in the pads.
+- The port has no reset. An access that has started finishes when the core is reset, so a write is never cut short. A core that makes no request while `reset` is 1 never sees the `sram_done` of an old access.
+
+R and W are `SRAM_READ_CLOCKS` and `SRAM_WRITE_CLOCKS` in `shell_sram_pkg`. The tool works them out for each board from the clock's rate and the board's times, and writes them to `clocks.txt`. A core that waits for `sram_done` does not need them.
+
+| Board | Read, address to data | Read after a write, output enable to data | Write pulse |
+|---|---|---|---|
+| Issue 2 | 30 ns or more | 20 ns or more | 20 ns or more |
+| Issue 4 | 30 ns or more | 20 ns or more | 20 ns or more |
+| Issue 5 | 30 ns or more | 20 ns or more | 20 ns or more |
+
+The three boards have the same times, so they have the same rate:
+
+| Clock | Read | Write | Reads a second, one after another |
+|---|---|---|---|
+| 25 MHz | 2 clocks, 80 ns | 3 clocks, 120 ns | 12.5 million |
+| 50 MHz | 2 clocks, 40 ns | 3 clocks, 60 ns | 25 million |
+| 100 MHz | 3 clocks, 30 ns | 4 clocks, 40 ns | 33.3 million |
+
+A write has one more clock before the pulse and one after it, with the address steady. A read after a write turns the chip's output on one clock late, so the FPGA has let go of the data pins.
+
+See Hardware and tool limits for what the memory holds when a core starts. The FPGA's pins and the board take part of each time. The build holds the pins to their share, with the files in `shell/boards/<board>/parts/`. What is left is the slowest chip each board allows:
+
+| Board | Address access time | Output enable to data |
+|---|---|---|
+| Issue 2 | 18 ns | 8 ns |
+| Issue 4 | 20 ns | 10 ns |
+| Issue 5 | 20 ns | 10 ns |
+
+A core's own constraint file must not constrain the SRAM or SD card pins again. When a request comes from another of the core's clocks, that file can name the address and chip select registers in the pads as `*sram/pin_a*` and `*sram/pin_ce_n*`. On Issue 2 the chips are in sockets, so fitting chips that are large and fast enough for the core is up to the user. A slower clock gives a chip more time: at 50 MHz a read has 40 ns.
+
+## SD card
+
+`core.ini` `[sd] core = yes` gives the core the SD card on chip select 0, to use with its own SPI controller. Chip select 1 stays high.
+
+The handover, once after each power-on or reboot:
+
+1. The microcontroller has the card. The core holds `sd_cs_n` at 1 and `sd_sclk` at 0, and waits for `sd_grant`.
+2. The microcontroller reads the machine settings and `shell.cfg`, deselects the card and gives it eight more clocks. It goes on when there is no card, or no FAT32 on it.
+3. The bus goes to the core when `sd_cs_n` is 1, so the card sees no edge of its select. A core that holds `sd_cs_n` at 0 never gets it.
+4. `sd_grant` goes to 1 and stays 1. A core reset does not change it.
+5. The core starts the card again from CMD0. The card is in SPI mode, and may be past its start-up.
+
+`sd_miso` comes straight from the pin, also before the grant.
+
+The SPI clock can be up to 12.5 MHz. The build checks the pins for a controller that takes `sd_miso` 30 ns or more after it lowers `sd_sclk`.
+
+The HUD works without the card, but the game list needs it. A core has one of the two: the tool stops with an error when `core.ini` asks for both, and the HUD leaves the game list out when the core has the card.
 
 ## Machine settings
 
@@ -303,9 +610,9 @@ The shell's microcontroller reads the Next's machine settings from `/machines/ne
 | 3 | 1 when an SD card answered |
 | 4 | 1 when the card has a FAT32 file system |
 
-Bits 0 to 2 are 1 until the settings are read, and stay 1 when there is no card, no file system, no file, or no line for the key. A line in the file that starts with the key, then `=`, then `0` or `1`, sets the key. The rest of the file is ignored.
+Bits 0 to 2 are 1 until the settings are read, and stay 1 when there is no card, no file system, no file, or no line for the key. The shell reads one more key, `ps2`, for itself (see PS/2 ports). A line in the file that starts with the key, then `=`, then `0` or `1`, sets the key. The rest of the file is ignored.
 
-The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and a 16 KB RAM in block RAM for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
+The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and a 16 KB RAM in block RAM for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), the bit that gives the card to the core (see SD card), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
 
 The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
 
@@ -399,7 +706,7 @@ Every pin of each board is a port of its board top, with the upstream top level'
 
 On Issue 4 and 5, `XADC_VP` and `XADC_VN` are not ports: they are dedicated analogue pins that only an XADC primitive can use.
 
-`ps2_clk_io` and `ps2_data_io`, the bidirectional pins whose input side the shell reads, have an explicit `IOBUF` each in the board tops: with the output held off, ISE cannot find the pad net of an inferred one by name. The other bidirectional pins are inferred, so an input side nothing reads is trimmed.
+`ps2_clk_io` and `ps2_data_io` have an explicit `IOBUF` each in the board tops, and on Issue 2 the second PS/2 pair has too. The shell reads them and may never drive them: with the output held off, ISE cannot find the pad net of an inferred buffer by name. The other bidirectional pins are inferred, so an input side nothing reads is trimmed.
 
 ## RESET
 
@@ -431,6 +738,63 @@ Kitchen Sink builds with all three keyboard views and `nmi = core`. Its folder o
 Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, except with index 254, whose bytes 0 to 7 are its DIP switch bytes. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what lines `LD` and `DIP` show after each one: two that load, with test DIP switches, and one with a changed byte, which shows `CRC error`.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. Once a game's DIP switch bytes have arrived, bit 7 of byte 0 at 0 silences both channels, on HDMI and the analogue outputs, until it is 1 again: in the test games that is Demo sound Off. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
+
+## Hardware and tool limits
+
+These hold for every core on these boards. Each says why, and what to do.
+
+### SRAM
+
+- **Pages 16 to 31 do not keep their contents while the FPGA loads a core.** The original board has a floating address line, so only the even blocks of 256 KB are stable: 0x00000 to 0x3FFFF is, 0x40000 to 0x7FFFF is not, and so on upwards. Files and settings that the Next firmware loads for a core go in pages 0 to 15.
+- **The memory is not empty when a core starts.** Nothing clears it, and the stable blocks still hold what the Next or another core left there. A core clears what it needs to be zero. A short press of RESET does not change the memory either.
+- **The boards have different chips.** Issue 2 has four sockets for 8-bit chips of 512 KB, with a chip select each. Two chips make a 16-bit pair of 1 MB. Issue 4 has one 16-bit chip of 2 MB and Issue 5 one of 4 MB, each with byte lane pins. The SRAM port hides this, except for the size and, on Issue 2, the speed of the fitted chips (SRAM).
+- **`sram_done` can come when the next access has already started.** A core matches each answer to its request (SRAM).
+
+### SD card and other pins
+
+- **The two SD card selects share the clock and both data lines.** Chip select 0 is the card that the shell and the Next's firmware use. Chip select 1 stays high, or a second card answers too. The flash has pins of its own.
+- **Every pin a board has needs a level, used or not.** Chip selects and strobes rest high, and shared lines are released. `BOARD_OUT_IDLE` in `shell_pins_pkg.vhd` has the level of each. A new shell part starts from it.
+- **The PS/2 socket has two ports, and a setting exchanges them.** The shell deals with it (PS/2 ports).
+
+### Clocks
+
+- **A clock buffer has a highest rate:** 375 MHz on Issue 2, 464 MHz on Issue 4 and 628 MHz on Issue 5. On Issue 2 the `DCM_CLKGEN` of the HDMI clocks takes and gives at most 333 MHz. The tool keeps to these. A clock over a limit fails the pulse width check of the build, not setup or hold.
+- **A core's clocks come from one PLL, so the build times every path between them.** When their rates have no simple ratio, two edges can be only a few ns apart: 28.571 MHz and 50 MHz have edges 5 ns apart. Give a signal that crosses a register in the new clock before any logic. For a path that has more time than that, say so in the core's constraint file.
+
+### ISE, Issue 2
+
+- **Start-up contents of a 9 Kbit block RAM (`RAMB8BWER`) can be wrong on the Spartan-6.** ISE gives the warning `PhysDesignRules:2410`, and Xilinx Answer Record 39999 describes it. ISE picks this block RAM for a small memory, such as a 256 × 8 ROM. Give a small memory with start-up contents the attribute `ram_style` or `rom_style` with the value `distributed`, which puts it in LUTs, or make it 2048 × 8 or larger, which needs an 18 Kbit block RAM. The map report lists the number of `RAMB8BWER`s. The shell's own memories follow this rule.
+- **A nearly full design meets or misses timing with the placer's start point.** Try several `[build] cost_table` values before a change to the design.
+- **ISE cannot find the pad of an inferred bidirectional buffer that is never driven.** Use an explicit `IOBUF` for a pin that is only read.
+- **`xtclsh` can crash as it exits after a good build.** Judge a build by its files, as `build.tcl` does.
+- **ISE takes a memory that is read without a clock only in a plain form:** the write in a clocked process of its own, and the read as an assignment outside it. A read inside a clocked process, into a variable, makes ISE build the memory from registers, `ram_style` or not. Only a note in the synthesis report says so (`Xst:3019`).
+
+### Vivado, Issue 4 and 5
+
+- **Vivado compiles files in an order of its own.** A Verilog file that leaves `` `default_nettype none `` set can then break another. Use `[sources] order = listed`.
+- **Vivado chooses between block RAM and LUTs for a ROM.** To fix the choice, give the ROM the attribute `ROM_STYLE` with the value `block` or `distributed`.
+
+### Size on Issue 2
+
+An `xc6slx16` has 9,112 LUTs, 32 block RAMs of 18 Kbit, 2 PLLs and 4 DCMs. What each option adds there, in round numbers:
+
+| Option | LUTs | Registers | 18 Kbit block RAMs | Other |
+|---|---|---|---|---|
+| `[video] hdmi`, with no HDMI audio | 250 | 160 | 3 | 1 PLL, 1 DCM, 4 clock buffers |
+| `[audio] hdmi` | 580 | 670 | 0 | |
+| `[video] vga` | 50 | 90 | 1 | |
+| `h_visible` above 512, with HDMI | 70 | 10 | 3 | |
+| `[sram]`, with a small user in the core | 100 | 70 | 0 | |
+| `[sd] core`, with a small user in the core | 80 | 70 | 0 | |
+| `[input] mouse`, with a small user in the core | 80 | 20 | 0 | |
+| `[input] symbols` | none | none | 0 | |
+
+HDMI audio costs the most, so leave it out first when a core does not fit. The next is one of the two video outputs, and HDMI gives back far more than VGA.
+
+### The Next's firmware
+
+- **The firmware loads a core's files only when the firmware starts the core,** from its core menu or with `.CORE`. A core that is started another way finds whatever was in the memory.
+- **The firmware stops with an error on the screen when a file in `core.cfg` is missing, and the core does not start.** It does not check what is in a file. A core that needs its files checks them itself, and shows the user what is wrong.
 
 ## Regression build
 
@@ -472,9 +836,11 @@ These come from SERV's files and stay as they are:
 - ISE `Xst:2677`: registers `op21`, `op22` and `op26` in `serv_decode.v`, which nothing reads in this build, and bits 1 and 0 of the instruction that `shell_mcu` fetches, which SERV does not read. The fetch keeps all eight bits of each RAM lane: with fewer, ISE builds the lane from LUT RAM.
 - Vivado `Synth 8-6014`: register `imm25` in `serv_decode.v`, removed as unused.
 
+ISE also gives `Xst:647` for `i_clk_hdmi` in `shell_main` in a build with no HDMI: the clock module then holds that clock at 0, and nothing uses it. Vivado's report of the same becomes a note in `vivado_build.tcl`, and so do its reports (`Synth 8-3917`) of the VGA pins that a build with no VGA holds at a fixed level.
+
 ISE also gives `Timing:3159` three times for the Issue 2 `DCM_CLKGEN`: the primitive has no phase relationship between its input and output clocks. No data path crosses between those two clocks.
 
-Every input pin reaches the inner shell, which reads the buttons, pads, matrix keyboard, PS/2 keyboard and SD card pins so far. ISE reports each input nothing reads, in `shell_main` (`Xst:647`) and as an input buffer with no load (`Par:288`, with the `Par:283` total). ISE cannot silence single messages. Vivado's report of the same inputs (`Synth 8-7129`, for `i_board` only) becomes a note in `vivado_build.tcl`.
+Every input pin reaches the inner shell, which reads the buttons, pads, matrix keyboard, PS/2 keyboard and SD card pins, and in a build with the SRAM port the SRAM data pins. ISE reports each input nothing reads, in `shell_main` (`Xst:647`) and as an input buffer with no load (`Par:288`, with the `Par:283` total). ISE cannot silence single messages. Vivado's report of the same inputs (`Synth 8-7129`, for `i_board` only) becomes a note in `vivado_build.tcl`.
 
 ## Licence
 

@@ -38,6 +38,7 @@ use unisim.vcomponents.all;
 use work.core_build_pkg.all;
 use work.shell_clocks_pkg.all;
 use work.shell_pins_pkg.all;
+use work.shell_parts_pkg.all;
 
 entity shell_top_issue5 is
    port (
@@ -219,28 +220,6 @@ begin
 
    clk_video <= clk_core(0);
 
-   -- syncs: one extra register for the DAC's pipeline delay
-
-   process (clk_video)
-   begin
-      if rising_edge(clk_video) then
-         hsync_n <= vga_hsync_n;
-         vsync_n <= vga_vsync_n;
-      end if;
-   end process;
-
-   -- colour: registered on the falling edge, half a clock before the ODDRs
-   -- on clk_vga_dac sample it
-
-   process (clk_video)
-   begin
-      if falling_edge(clk_video) then
-         rgb_r8 <= vga_r & vga_r & vga_r(2 downto 1);
-         rgb_g8 <= vga_g & vga_g & vga_g(2 downto 1);
-         rgb_b8 <= vga_b & vga_b & vga_b(2 downto 1);
-      end if;
-   end process;
-
    oddr_vgaclk : ODDR
    generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
    port map (Q => vgaclk_o, C => clk_video, CE => '1', D1 => '1', D2 => '0', R => '0', S => '0');
@@ -249,42 +228,87 @@ begin
    generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
    port map (Q => vgaclkn_o, C => clk_video, CE => '1', D1 => '0', D2 => '1', R => '0', S => '0');
 
-   oddr_hsync : ODDR
-   generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
-   port map (Q => hsync_o, C => clk_video, CE => '1', D1 => hsync_n, D2 => hsync_n, R => '0', S => '0');
+   gen_vga : if VGA_OUT generate
 
-   oddr_vsync : ODDR
-   generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
-   port map (Q => vsync_o, C => clk_video, CE => '1', D1 => vsync_n, D2 => vsync_n, R => '0', S => '0');
+      -- syncs: one extra register for the DAC's pipeline delay
 
-   gen_rgb : for i in 0 to 3 generate
+      process (clk_video)
+      begin
+         if rising_edge(clk_video) then
+            hsync_n <= vga_hsync_n;
+            vsync_n <= vga_vsync_n;
+         end if;
+      end process;
 
-      oddr_r : ODDR
-      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
-      port map (Q => rgb_r_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_r8(i), D2 => rgb_r8(i + 4), R => '0', S => '0');
+      -- colour: registered on the falling edge, half a clock before the ODDRs
+      -- on clk_vga_dac sample it
 
-      oddr_g : ODDR
-      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
-      port map (Q => rgb_g_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_g8(i), D2 => rgb_g8(i + 4), R => '0', S => '0');
+      process (clk_video)
+      begin
+         if falling_edge(clk_video) then
+            rgb_r8 <= vga_r & vga_r & vga_r(2 downto 1);
+            rgb_g8 <= vga_g & vga_g & vga_g(2 downto 1);
+            rgb_b8 <= vga_b & vga_b & vga_b(2 downto 1);
+         end if;
+      end process;
 
-      oddr_b : ODDR
-      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
-      port map (Q => rgb_b_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_b8(i), D2 => rgb_b8(i + 4), R => '0', S => '0');
+      oddr_hsync : ODDR
+      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
+      port map (Q => hsync_o, C => clk_video, CE => '1', D1 => hsync_n, D2 => hsync_n, R => '0', S => '0');
+
+      oddr_vsync : ODDR
+      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
+      port map (Q => vsync_o, C => clk_video, CE => '1', D1 => vsync_n, D2 => vsync_n, R => '0', S => '0');
+
+      gen_rgb : for i in 0 to 3 generate
+
+         oddr_r : ODDR
+         generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
+         port map (Q => rgb_r_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_r8(i), D2 => rgb_r8(i + 4), R => '0', S => '0');
+
+         oddr_g : ODDR
+         generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
+         port map (Q => rgb_g_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_g8(i), D2 => rgb_g8(i + 4), R => '0', S => '0');
+
+         oddr_b : ODDR
+         generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
+         port map (Q => rgb_b_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_b8(i), D2 => rgb_b8(i + 4), R => '0', S => '0');
+
+      end generate;
 
    end generate;
 
+   -- no VGA: the DAC keeps its clock and gives black, with both syncs at rest
+   gen_no_vga : if not VGA_OUT generate
+      hsync_o <= vga_hsync_n;
+      vsync_o <= vga_vsync_n;
+      rgb_r_o <= (others => '0');
+      rgb_g_o <= (others => '0');
+      rgb_b_o <= (others => '0');
+   end generate;
+
    -- HDMI serialiser
-   hdmi_out : entity work.hdmi_out_xilinx_a7
-   port map (
-      clock_pixel_i  => clk_hdmi,
-      clock_tdms_i   => clk_tmds,
-      clock_tdms_n_i => '0',
-      red_i          => tmds_r,
-      green_i        => tmds_g,
-      blue_i         => tmds_b,
-      tmds_out_p     => hdmi_p_o,
-      tmds_out_n     => hdmi_n_o
-   );
+   gen_hdmi : if HDMI_OUT generate
+      hdmi_out : entity work.hdmi_out_xilinx_a7
+      port map (
+         clock_pixel_i  => clk_hdmi,
+         clock_tdms_i   => clk_tmds,
+         clock_tdms_n_i => '0',
+         red_i          => tmds_r,
+         green_i        => tmds_g,
+         blue_i         => tmds_b,
+         tmds_out_p     => hdmi_p_o,
+         tmds_out_n     => hdmi_n_o
+      );
+   end generate;
+
+   -- no HDMI: the TMDS pins are released
+   gen_no_hdmi : if not HDMI_OUT generate
+      gen_pair : for i in 0 to 3 generate
+         pair : OBUFTDS
+         port map (I => '0', T => '1', O => hdmi_p_o(i), OB => hdmi_n_o(i));
+      end generate;
+   end generate;
 
    -- input pins
    board_in.ram_data_i      <= ram_data_io;

@@ -4,46 +4,48 @@
 #   xtclsh build.tcl <core-dir>
 #
 # Makes the project <core-dir>/build/issue2/issue2.xise, runs it to a
-# bitstream, and copies the bitstream to <core-dir>/build/out/core.bit.
+# bitstream, and copies the bitstream to <core-dir>/build/out/: core.bit with
+# VGA and HDMI, core-vga.bit with VGA alone, core-hdmi.bit with HDMI alone.
 # The project stays there and opens in ISE Project Navigator.
+#
+# When timing is not met, or a clock is over a limit of the part, the bitstream is copied and the script ends with an
+# error.
 
 set core_dir  [file normalize [lindex $argv 0]]
 set here      [file normalize [file dirname [info script]]]
 set shell_dir [file normalize [file join $here .. ..]]
+set board     issue2
 source [file join $shell_dir boards shell_files.tcl]
+
+if {![has_part hdmi]} {
+   set bit_name core-vga.bit
+} elseif {![has_part vga]} {
+   set bit_name core-hdmi.bit
+} else {
+   set bit_name core.bit
+}
 
 set proj_dir $core_dir/build/issue2
 file delete -force $proj_dir
 file mkdir $proj_dir
-cd $proj_dir
 
-project new issue2.xise
-project set family  Spartan6
-project set device  xc6slx16
-project set package ftg256
-project set speed   -2
-project set "Preferred Language" VHDL
-
-foreach f [concat $shell_files \
-      [list $shell_dir/serv_ise/serv_rf_ram_if.v \
-            $shell_dir/upstream/flashboot.vhd \
-            $shell_dir/upstream/hdmi_out_xilinx_s6.vhd $here/shell_top_issue2.vhd \
-            $gen_dir/issue2/shell_clocks.vhd] \
-      $core_files [list $here/shell_issue2.ucf]] {
-   xfile add $f
+# what project.tcl leaves decides the result, not its exit code
+if {[catch {exec [info nameofexecutable] $here/project.tcl $core_dir >@stdout 2>@stderr} message]} {
+   puts "ISE process: $message"
 }
-project set top rtl shell_top_issue2
-
-process run "Generate Programming File"
-set status [process get "Generate Programming File" status]
-project close
-# "warnings" is a finished run that printed warnings; read the log for them.
-if {$status ne "up_to_date" && $status ne "warnings"} {
-   error "issue2 build failed: Generate Programming File is $status"
+if {![file exists $proj_dir/finished]} {
+   puts "ERROR: issue2 build failed: no bitstream"
+   exit 1
 }
 file mkdir $core_dir/build/out
-file copy -force $proj_dir/shell_top_issue2.bit $core_dir/build/out/core.bit
-puts "bitstream: $core_dir/build/out/core.bit"
+file copy -force $proj_dir/shell_top_issue2.bit $core_dir/build/out/$bit_name
+puts "bitstream: $core_dir/build/out/$bit_name"
 
-# xtclsh can crash on its own way out after a long run; leave explicitly.
+set f [open $proj_dir/shell_top_issue2.par r]
+set report [read $f]
+close $f
+if {![string match "*All constraints were met.*" $report]} {
+   puts "ERROR: issue2 timing is not met: see $proj_dir/shell_top_issue2.twr"
+   exit 1
+}
 exit 0

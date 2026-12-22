@@ -1,0 +1,19 @@
+# StalePixels FPGA Framework: Issue 2 timing of the SD card's pins.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Used in a build that gives the SD card to the core. The core's SPI clock
+# can be up to 12.5 MHz, and the core takes MISO 30 ns or more after it
+# lowers the clock:
+#
+#    9 ns   clock edge to a new level at the pin
+#   14 ns   clock to data of a card at default speed
+#    1 ns   board
+#    6 ns   MISO at the pin to the edge that takes it
+
+INST "sd_cs0_n_o" TNM = "TNM_SD_OUT";
+INST "sd_sclk_o" TNM = "TNM_SD_OUT";
+INST "sd_mosi_o" TNM = "TNM_SD_OUT";
+INST "sd_miso_i" TNM = "TNM_SD_IN";
+
+TIMESPEC "TS_SD_OUT" = FROM FFS TO "TNM_SD_OUT" 9 ns;
+TIMESPEC "TS_SD_IN" = FROM "TNM_SD_IN" TO FFS 6 ns;

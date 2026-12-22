@@ -13,9 +13,9 @@
 #define SPI_DATA  REG(0)   /* write: send a byte; read: bits 7..0 received, bit 8 busy */
 #define SPI_CTRL  REG(1)   /* bit 0: chip select 0 active, bit 1: fast clock */
 #define TIMER     REG(2)   /* free-running count of microcontroller clocks */
-#define SETTINGS  REG(3)   /* settings and status for the shell */
+#define SETTINGS  REG(3)   /* settings and status for the shell, S_* */
 #define INPUT     REG(4)   /* menu input, 1 = pressed */
-#define CONTROL   REG(5)   /* HUD open, core reset, reboot */
+#define CONTROL   REG(5)   /* HUD open, core reset, reboot, SD card to the core */
 #define DIR_LO    REG(6)   /* the core's folder name, characters 0 to 3 */
 #define DIR_HI    REG(7)   /* characters 4 to 7 */
 #define BOARD     REG(8)   /* 2, 4 or 5 */
@@ -40,6 +40,8 @@
 #define CTL_OPEN   0x01u  /* overlay shown, core input blocked */
 #define CTL_RESET  0x02u  /* core held in reset */
 #define CTL_REBOOT 0x04u  /* reboot from flash slot 0 */
+#define CTL_SD     0x08u  /* the SD card is the core's: stays 1 once written,
+                           * and reads 0 in a build that never gives it */
 
 #define CLK_HZ    12500000u
 #define MS(n)     ((n) * (CLK_HZ / 1000u))

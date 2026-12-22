@@ -7,8 +7,8 @@
 -- Every pin goes to the inner shell: inputs in a board_in_t, outputs from
 -- the board_out_t it drives (shell_pins_pkg). Cores never see pins.
 --
--- ps2_clk_io and ps2_data_io, the bidirectional pins whose input side the
--- shell reads, have an explicit IOBUF each: with the output held off, ISE
+-- The four PS/2 pins, the bidirectional pins whose input side every build
+-- reads, have an explicit IOBUF each: with the output held off, ISE
 -- cannot find the pad net of an inferred IOBUF by name.
 --
 -- Reboot to flash slot 0 uses the upstream flashboot (ICAP_SPARTAN6).
@@ -25,6 +25,7 @@ use unisim.vcomponents.all;
 use work.core_build_pkg.all;
 use work.shell_clocks_pkg.all;
 use work.shell_pins_pkg.all;
+use work.shell_parts_pkg.all;
 
 entity shell_top_issue2 is
    port (
@@ -130,6 +131,10 @@ architecture rtl of shell_top_issue2 is
    signal ps2_clk_io_in : std_logic;
    signal ps2_data_io_t : std_logic;
    signal ps2_data_io_in : std_logic;
+   signal ps2_pin6_io_t : std_logic;
+   signal ps2_pin6_io_in : std_logic;
+   signal ps2_pin2_io_t : std_logic;
+   signal ps2_pin2_io_in : std_logic;
 
    -- IOBUF without its generics: the unisim declaration gives DRIVE,
    -- IOSTANDARD and SLEW defaults that XST passes on and that clash with the
@@ -185,24 +190,34 @@ begin
    );
 
    -- HDMI serialiser
-   hdmi_out : entity work.hdmi_out_xilinx_s6
-   port map (
-      clock_pixel_i  => clk_hdmi,
-      clock_tdms_i   => clk_tmds,
-      clock_tdms_n_i => clk_tmds_n,
-      red_i          => tmds_r,
-      green_i        => tmds_g,
-      blue_i         => tmds_b,
-      tmds_out_p     => hdmi_p_o,
-      tmds_out_n     => hdmi_n_o
-   );
+   gen_hdmi : if HDMI_OUT generate
+      hdmi_out : entity work.hdmi_out_xilinx_s6
+      port map (
+         clock_pixel_i  => clk_hdmi,
+         clock_tdms_i   => clk_tmds,
+         clock_tdms_n_i => clk_tmds_n,
+         red_i          => tmds_r,
+         green_i        => tmds_g,
+         blue_i         => tmds_b,
+         tmds_out_p     => hdmi_p_o,
+         tmds_out_n     => hdmi_n_o
+      );
+   end generate;
+
+   -- no HDMI: the TMDS pins are released
+   gen_no_hdmi : if not HDMI_OUT generate
+      gen_pair : for i in 0 to 3 generate
+         pair : OBUFTDS
+         port map (I => '0', T => '1', O => hdmi_p_o(i), OB => hdmi_n_o(i));
+      end generate;
+   end generate;
 
    -- input pins
    board_in.ram_data_i      <= ram_data_io;
    board_in.ps2_clk_i       <= ps2_clk_io_in;
    board_in.ps2_data_i      <= ps2_data_io_in;
-   board_in.ps2_pin6_i      <= ps2_pin6_io;
-   board_in.ps2_pin2_i      <= ps2_pin2_io;
+   board_in.ps2_pin6_i      <= ps2_pin6_io_in;
+   board_in.ps2_pin2_i      <= ps2_pin2_io_in;
    board_in.sd_miso         <= sd_miso_i;
    board_in.flash_miso      <= flash_miso_i;
    board_in.joyp1           <= joyp1_i;
@@ -251,8 +266,10 @@ begin
    ps2_clk_io_buf : IOBUF port map (I => board.ps2_clk_o, T => ps2_clk_io_t, O => ps2_clk_io_in, IO => ps2_clk_io);
    ps2_data_io_t <= not board.ps2_data_oe;
    ps2_data_io_buf : IOBUF port map (I => board.ps2_data_o, T => ps2_data_io_t, O => ps2_data_io_in, IO => ps2_data_io);
-   ps2_pin6_io    <= board.ps2_pin6_o when board.ps2_pin6_oe = '1' else 'Z';
-   ps2_pin2_io    <= board.ps2_pin2_o when board.ps2_pin2_oe = '1' else 'Z';
+   ps2_pin6_io_t <= not board.ps2_pin6_oe;
+   ps2_pin6_io_buf : IOBUF port map (I => board.ps2_pin6_o, T => ps2_pin6_io_t, O => ps2_pin6_io_in, IO => ps2_pin6_io);
+   ps2_pin2_io_t <= not board.ps2_pin2_oe;
+   ps2_pin2_io_buf : IOBUF port map (I => board.ps2_pin2_o, T => ps2_pin2_io_t, O => ps2_pin2_io_in, IO => ps2_pin2_io);
    sd_cs0_n_o     <= board.sd_cs0_n;
    sd_cs1_n_o     <= board.sd_cs1_n;
    sd_sclk_o      <= board.sd_sclk;

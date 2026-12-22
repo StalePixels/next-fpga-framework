@@ -1,0 +1,29 @@
+# StalePixels FPGA Framework: Issue 2 timing of the SRAM port's pins.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Used in a build with the SRAM port. shell_sram takes read data 30 ns or
+# more after the clock edge that changes the address:
+#
+#    5 ns   clock edge to a new level at an address or control pin
+#   18 ns   address access time of the slowest chip this allows
+#    1 ns   board
+#    5 ns   data at the pin to the edge that takes it
+#    1 ns   clock uncertainty and skew
+#
+# A read after a write turns output enable on one clock late. It then has
+# 20 ns or more, which allows a chip 8 ns from output enable to data.
+#
+# Write data and its drive enable go out as write enable falls, 20 ns or more
+# before it rises.
+#
+# The chips are in sockets, so their speed is not the same on every board.
+
+INST "ram_addr_o<*>" TNM = "TNM_SRAM_CTL";
+INST "ram_ce_n_o<*>" TNM = "TNM_SRAM_CTL";
+INST "ram_oe_n_o" TNM = "TNM_SRAM_CTL";
+INST "ram_we_n_o" TNM = "TNM_SRAM_CTL";
+INST "ram_data_io<*>" TNM = "TNM_SRAM_DATA";
+
+TIMESPEC "TS_SRAM_CTL" = FROM FFS TO "TNM_SRAM_CTL" 5 ns;
+TIMESPEC "TS_SRAM_WRITE" = FROM FFS TO "TNM_SRAM_DATA" 10 ns;
+TIMESPEC "TS_SRAM_READ" = FROM "TNM_SRAM_DATA" TO FFS 5 ns;
