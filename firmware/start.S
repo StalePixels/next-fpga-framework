@@ -1,5 +1,5 @@
 # StalePixels FPGA Framework: microcontroller start code
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 
     .section .text.start
     .globl _start

@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- The SD card's handover from the microcontroller to the core.
 --

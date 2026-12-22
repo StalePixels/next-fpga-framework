@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: preprocessing tool
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Preprocessing tool for StalePixels FPGA Framework cores.
 
     shelltool.py prepare <core-dir> [<overlay.ini> ...]
@@ -196,6 +196,8 @@ BOARDS = {
 PLL_OUTPUTS = 6
 
 HEADER = """\
+-- SPDX-License-Identifier: MPL-2.0
+--
 -- Written by tools/shelltool.py from {src}. Do not edit: run
 -- "shelltool.py prepare" again instead.
 """

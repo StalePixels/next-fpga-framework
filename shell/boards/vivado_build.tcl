@@ -1,5 +1,5 @@
 # StalePixels FPGA Framework
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 #
 # Vivado build for one board, sourced by issue4/build.tcl and
 # issue5/build.tcl after they set board, part, bit_name and board_files.
@@ -57,7 +57,7 @@ if {$settings(order) eq "listed"} {
 }
 
 add_files [concat $gen_files $core_files $shell_files \
-   $shell_dir/upstream/serv/serv_rf_ram_if.v $board_files]
+   $shell_dir/third_party/serv/serv_rf_ram_if.v $board_files]
 foreach f $data_files {
    add_files -norecurse $f
    set_property file_type {Memory File} [get_files $f]

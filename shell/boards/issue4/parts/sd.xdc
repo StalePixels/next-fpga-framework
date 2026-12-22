@@ -1,5 +1,5 @@
 # StalePixels FPGA Framework: Issue 4 timing of the SD card's pins.
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 #
 # Used in a build that gives the SD card to the core. The core's SPI clock
 # can be up to 12.5 MHz, and the core takes MISO 30 ns or more after it

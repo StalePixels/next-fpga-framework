@@ -1,5 +1,5 @@
 # StalePixels FPGA Framework: Issue 2 timing of the SRAM port's pins.
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 #
 # Used in a build with the SRAM port. shell_sram takes read data 30 ns or
 # more after the clock edge that changes the address:

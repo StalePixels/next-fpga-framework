@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- Audio from the core to 48 kHz samples on the HDMI pixel clock.
 --

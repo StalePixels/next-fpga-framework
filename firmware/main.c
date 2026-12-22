@@ -1,5 +1,5 @@
 /* StalePixels FPGA Framework: microcontroller program
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  *
  * Reads the Next's machine settings from /machines/next/config.ini on the
  * SD card (SPI, chip select 0, FAT32) and hands them to the shell, then

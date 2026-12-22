@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- Keyboard key numbers and the fixed maps that use them.
 --

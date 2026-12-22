@@ -1,11 +1,11 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- Board top for the ZX Spectrum Next KS3 (Issue 5), xc7a35t.
 --
--- Ports, directions and pin names follow the upstream zxnext_top_issue5.
--- Every pin goes to the inner shell: inputs in a board_in_t, outputs from
--- the board_out_t it drives (shell_pins_pkg). Cores never see pins.
+-- The port names are the names in the pin file, shell_issue5.xdc. Every pin
+-- goes to the inner shell: inputs in a board_in_t, outputs from the
+-- board_out_t it drives (shell_pins_pkg). Cores never see pins.
 --
 -- ps2_clk_io and ps2_data_io, the bidirectional pins whose input side the
 -- shell reads, have an explicit IOBUF each: with the output held off, ISE
@@ -14,20 +14,21 @@
 -- XADC_VP and XADC_VN are not ports: they are dedicated analogue pins that
 -- only an XADC primitive can use.
 --
--- Reboot to flash slot 0 uses the upstream flashboot_256 (ICAPE2).
--- flashboot runs on the shell clock. HDMI uses the upstream Artix-7
--- serialiser (ODDR on the serialiser clock).
+-- shell_reboot_a7 loads flash slot 0, on the shell clock. The HDMI serialiser
+-- is hdmi_out_xilinx_a7: ODDR on the serialiser clock.
 --
--- VGA on Issue 5 goes through an ADV7125 DAC with 8 bits per channel. Each
--- rgb pin carries two bits per video clock: bit N on the rising edge and bit
--- N+4 on the falling edge. vgaclkn_o clocks the low four bits into a
--- 74ALVC574 latch, and vgaclk_o clocks the DAC. The colour ODDRs run on
--- clk_vga_dac, the video clock delayed 3 ns for the DAC's hold time. The DAC
--- delays colour by one clock, so the syncs pass one extra register. This is
--- the same scheme as the upstream zxnext_top_issue5.
+-- VGA goes through an ADV7125 DAC with 8 bits per colour, on 4 pins per
+-- colour. A pin carries bit N while the video clock is high and bit N + 4
+-- while it is low. vgaclkn_o clocks the low four bits into a 74ALVC574 latch,
+-- and vgaclk_o clocks the DAC, which then takes the high four bits from the
+-- pins and the low four from the latch. Two delays follow from that:
 --
--- RGB333 is widened to 8 bits by repeating the three bits: R2 R1 R0 R2 R1 R0
--- R2 R1.
+--   * the colour pins run on clk_vga_dac, 3 ns after the video clock, for the
+--     hold time of the DAC;
+--   * the syncs do not pass the DAC, which delays colour by one clock, so they
+--     have a register more.
+--
+-- A 3-bit colour repeats to fill 8 bits: 2 1 0 2 1 0 2 1.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -42,103 +43,126 @@ use work.shell_parts_pkg.all;
 
 entity shell_top_issue5 is
    port (
-      clock_50_i        : in     std_logic;
-      btn_reset_n_i     : in     std_logic;
+      -- clock and buttons, low while pressed
+      clock_50_i        : in    std_logic;
+      btn_reset_n_i     : in    std_logic;
+      btn_divmmc_n_i    : in    std_logic;
+      btn_multiface_n_i : in    std_logic;
+
+      -- matrix keyboard
+      keyb_row_o        : out   std_logic_vector(7 downto 0);
+      keyb_col_i        : in    std_logic_vector(6 downto 0);
+
+      -- PS/2 socket
+      ps2_clk_io        : inout std_logic;
+      ps2_data_io       : inout std_logic;
+      ps2_pin6_io       : inout std_logic;
+      ps2_pin2_io       : inout std_logic;
+
+      -- pad sockets
+      joysel_o          : out   std_logic;
+      joyp1_i           : in    std_logic;
+      joyp2_i           : in    std_logic;
+      joyp3_i           : in    std_logic;
+      joyp4_i           : in    std_logic;
+      joyp6_i           : in    std_logic;
+      joyp7_o           : out   std_logic;
+      joyp9_i           : in    std_logic;
 
       -- VGA
-      rgb_r_o           : out    std_logic_vector(3 downto 0);
-      rgb_g_o           : out    std_logic_vector(3 downto 0);
-      rgb_b_o           : out    std_logic_vector(3 downto 0);
-      hsync_o           : out    std_logic;
-      vsync_o           : out    std_logic;
-      vgaclk_o          : out    std_logic;
-      vgaclkn_o         : out    std_logic;
+      hsync_o           : out   std_logic;
+      vsync_o           : out   std_logic;
+      rgb_r_o           : out   std_logic_vector(3 downto 0);
+      rgb_g_o           : out   std_logic_vector(3 downto 0);
+      rgb_b_o           : out   std_logic_vector(3 downto 0);
+      vgaclk_o          : out   std_logic;
+      vgaclkn_o         : out   std_logic;
 
       -- HDMI
-      hdmi_p_o          : out    std_logic_vector(3 downto 0);
-      hdmi_n_o          : out    std_logic_vector(3 downto 0);
+      hdmi_p_o          : out   std_logic_vector(3 downto 0);
+      hdmi_n_o          : out   std_logic_vector(3 downto 0);
 
-      -- the other pins
-      ram_addr_o        : out    std_logic_vector(20 downto 0);
-      ram_data_io       : inout  std_logic_vector(15 downto 0);
-      ram_lb_n_o        : out    std_logic;
-      ram_ub_n_o        : out    std_logic;
-      ram_oe_n_o        : out    std_logic;
-      ram_we_n_o        : out    std_logic;
-      ram_cs_n_o        : out    std_logic;
-      ps2_clk_io        : inout  std_logic;
-      ps2_data_io       : inout  std_logic;
-      ps2_pin6_io       : inout  std_logic;
-      ps2_pin2_io       : inout  std_logic;
-      sd_cs0_n_o        : out    std_logic;
-      sd_cs1_n_o        : out    std_logic;
-      sd_sclk_o         : out    std_logic;
-      sd_mosi_o         : out    std_logic;
-      sd_miso_i         : in     std_logic;
-      flash_cs_n_o      : out    std_logic;
-      flash_sclk_o      : out    std_logic;
-      flash_mosi_o      : out    std_logic;
-      flash_miso_i      : in     std_logic;
-      flash_wp_o        : out    std_logic;
-      flash_hold_o      : out    std_logic;
-      joyp1_i           : in     std_logic;
-      joyp2_i           : in     std_logic;
-      joyp3_i           : in     std_logic;
-      joyp4_i           : in     std_logic;
-      joyp6_i           : in     std_logic;
-      joyp7_o           : out    std_logic;
-      joyp9_i           : in     std_logic;
-      joysel_o          : out    std_logic;
-      audioext_l_o      : out    std_logic;
-      audioext_r_o      : out    std_logic;
-      audioint_o        : out    std_logic;
-      ear_port_i        : in     std_logic;
-      mic_port_o        : out    std_logic;
-      btn_divmmc_n_i    : in     std_logic;
-      btn_multiface_n_i : in     std_logic;
-      keyb_row_o        : out    std_logic_vector( 7 downto 0);
-      keyb_col_i        : in     std_logic_vector( 6 downto 0);
-      bus_rst_n_io      : inout  std_logic;
-      bus_clk35_o       : out    std_logic;
-      bus_addr_o        : out    std_logic_vector(15 downto 0);
-      bus_data_io       : inout  std_logic_vector( 7 downto 0);
-      bus_int_n_o       : out    std_logic;
-      bus_int_in_i      : in     std_logic;
-      bus_nmi_n_i       : in     std_logic;
-      bus_ramcs_io      : inout  std_logic;
-      bus_romcs_i       : in     std_logic;
-      bus_wait_n_i      : in     std_logic;
-      bus_halt_n_o      : out    std_logic;
-      bus_iorq_n_o      : out    std_logic;
-      bus_m1_n_o        : out    std_logic;
-      bus_mreq_n_o      : out    std_logic;
-      bus_rd_n_io       : inout  std_logic;
-      bus_wr_n_o        : out    std_logic;
-      bus_rfsh_n_o      : out    std_logic;
-      bus_busreq_n_i    : in     std_logic;
-      bus_busack_n_o    : out    std_logic;
-      bus_iorqula_n_i   : in     std_logic;
-      bus_y_o           : out    std_logic;
-      bus_p3_mtr_n_o    : out    std_logic;
-      bus_p3_drd_n_o    : out    std_logic;
-      bus_p3_dwr_n_o    : out    std_logic;
-      i2c_scl_io        : inout  std_logic;
-      i2c_sda_io        : inout  std_logic;
-      esp_gpio0_io      : inout  std_logic;
-      esp_gpio2_io      : inout  std_logic;
-      esp_rx_i          : in     std_logic;
-      esp_tx_o          : out    std_logic;
-      esp_cts_n_o       : out    std_logic;
-      esp_rtr_n_i       : in     std_logic;
-      accel_io          : inout  std_logic_vector(27 downto 0);
-      XADC_15P          : in     std_logic;
-      XADC_15N          : in     std_logic;
-      XADC_7P           : in     std_logic;
-      XADC_7N           : in     std_logic;
-      adc_control_o     : out    std_logic;
-      extras_o          : out    std_logic;
-      extras_2_io       : inout  std_logic;
-      extras_3_io       : inout  std_logic
+      -- audio and tape
+      audioext_l_o      : out   std_logic;
+      audioext_r_o      : out   std_logic;
+      audioint_o        : out   std_logic;
+      ear_port_i        : in    std_logic;
+      mic_port_o        : out   std_logic;
+
+      -- SRAM
+      ram_addr_o        : out   std_logic_vector(20 downto 0);
+      ram_data_io       : inout std_logic_vector(15 downto 0);
+      ram_cs_n_o        : out   std_logic;
+      ram_oe_n_o        : out   std_logic;
+      ram_we_n_o        : out   std_logic;
+      ram_lb_n_o        : out   std_logic;
+      ram_ub_n_o        : out   std_logic;
+
+      -- SD card
+      sd_cs0_n_o        : out   std_logic;
+      sd_cs1_n_o        : out   std_logic;
+      sd_sclk_o         : out   std_logic;
+      sd_mosi_o         : out   std_logic;
+      sd_miso_i         : in    std_logic;
+
+      -- configuration flash
+      flash_cs_n_o      : out   std_logic;
+      flash_sclk_o      : out   std_logic;
+      flash_mosi_o      : out   std_logic;
+      flash_miso_i      : in    std_logic;
+      flash_wp_o        : out   std_logic;
+      flash_hold_o      : out   std_logic;
+
+      -- I2C
+      i2c_scl_io        : inout std_logic;
+      i2c_sda_io        : inout std_logic;
+
+      -- ESP module
+      esp_tx_o          : out   std_logic;
+      esp_rx_i          : in    std_logic;
+      esp_cts_n_o       : out   std_logic;
+      esp_rtr_n_i       : in    std_logic;
+      esp_gpio0_io      : inout std_logic;
+      esp_gpio2_io      : inout std_logic;
+
+      -- Pi accelerator header
+      accel_io          : inout std_logic_vector(27 downto 0);
+
+      -- expansion bus
+      bus_addr_o        : out   std_logic_vector(15 downto 0);
+      bus_data_io       : inout std_logic_vector(7 downto 0);
+      bus_clk35_o       : out   std_logic;
+      bus_rst_n_io      : inout std_logic;
+      bus_m1_n_o        : out   std_logic;
+      bus_mreq_n_o      : out   std_logic;
+      bus_iorq_n_o      : out   std_logic;
+      bus_rd_n_io       : inout std_logic;
+      bus_wr_n_o        : out   std_logic;
+      bus_rfsh_n_o      : out   std_logic;
+      bus_halt_n_o      : out   std_logic;
+      bus_wait_n_i      : in    std_logic;
+      bus_int_n_o       : out   std_logic;
+      bus_int_in_i      : in    std_logic;
+      bus_nmi_n_i       : in    std_logic;
+      bus_busreq_n_i    : in    std_logic;
+      bus_busack_n_o    : out   std_logic;
+      bus_romcs_i       : in    std_logic;
+      bus_ramcs_io      : inout std_logic;
+      bus_iorqula_n_i   : in    std_logic;
+      bus_y_o           : out   std_logic;
+      bus_p3_mtr_n_o    : out   std_logic;
+      bus_p3_drd_n_o    : out   std_logic;
+      bus_p3_dwr_n_o    : out   std_logic;
+
+      -- XADC inputs and spare pins
+      XADC_7P           : in    std_logic;
+      XADC_7N           : in    std_logic;
+      XADC_15P          : in    std_logic;
+      XADC_15N          : in    std_logic;
+      adc_control_o     : out   std_logic;
+      extras_o          : out   std_logic;
+      extras_2_io       : inout std_logic;
+      extras_3_io       : inout std_logic
    );
 end entity;
 
@@ -162,9 +186,11 @@ architecture rtl of shell_top_issue5 is
 
    signal hsync_n     : std_logic := '1';
    signal vsync_n     : std_logic := '1';
-   signal rgb_r8      : std_logic_vector(7 downto 0) := (others => '0');
-   signal rgb_g8      : std_logic_vector(7 downto 0) := (others => '0');
-   signal rgb_b8      : std_logic_vector(7 downto 0) := (others => '0');
+   signal dac_r       : std_logic_vector(7 downto 0) := (others => '0');
+   signal dac_g       : std_logic_vector(7 downto 0) := (others => '0');
+   signal dac_b       : std_logic_vector(7 downto 0) := (others => '0');
+   signal dac_bits    : std_logic_vector(23 downto 0);
+   signal dac_pins    : std_logic_vector(11 downto 0);
 
    signal tmds_r      : std_logic_vector(9 downto 0);
    signal tmds_g      : std_logic_vector(9 downto 0);
@@ -210,29 +236,30 @@ begin
       o_board       => board
    );
 
-   fpga_config : entity work.flashboot_256
+   -- flash slot 0 is at address 0: the anti-brick core
+   reboot_fpga : entity work.shell_reboot_a7
    port map (
-      i_CLK    => clk_shell,
-      i_reset  => shell_reset,
-      i_start  => reboot,
-      i_coreid => "0000"     -- slot 0, the anti-brick core
+      i_clk   => clk_shell,
+      i_reset => shell_reset,
+      i_start => reboot
    );
 
    clk_video <= clk_core(0);
 
-   oddr_vgaclk : ODDR
-   generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
-   port map (Q => vgaclk_o, C => clk_video, CE => '1', D1 => '1', D2 => '0', R => '0', S => '0');
+   -- the clocks of the DAC and the latch, and the syncs, through the same kind
+   -- of output register, so that they leave the FPGA together
 
-   oddr_vgaclkn : ODDR
-   generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
-   port map (Q => vgaclkn_o, C => clk_video, CE => '1', D1 => '0', D2 => '1', R => '0', S => '0');
+   dac_clock : ODDR
+   generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1')
+   port map (C => clk_video, CE => '1', D1 => '1', D2 => '0', R => '0', S => '0', Q => vgaclk_o);
+
+   latch_clock : ODDR
+   generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1')
+   port map (C => clk_video, CE => '1', D1 => '0', D2 => '1', R => '0', S => '0', Q => vgaclkn_o);
 
    gen_vga : if VGA_OUT generate
 
-      -- syncs: one extra register for the DAC's pipeline delay
-
-      process (clk_video)
+      sync_delay : process (clk_video)
       begin
          if rising_edge(clk_video) then
             hsync_n <= vga_hsync_n;
@@ -240,41 +267,47 @@ begin
          end if;
       end process;
 
-      -- colour: registered on the falling edge, half a clock before the ODDRs
-      -- on clk_vga_dac sample it
+      hsync_pin : ODDR
+      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1')
+      port map (C => clk_video, CE => '1', D1 => hsync_n, D2 => hsync_n, R => '0', S => '0', Q => hsync_o);
 
-      process (clk_video)
+      vsync_pin : ODDR
+      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1')
+      port map (C => clk_video, CE => '1', D1 => vsync_n, D2 => vsync_n, R => '0', S => '0', Q => vsync_o);
+
+      -- The colour registers change on the falling edge. clk_vga_dac rises
+      -- 3 ns after the next rising edge, so the ODDRs see a stable value.
+
+      colour : process (clk_video)
       begin
          if falling_edge(clk_video) then
-            rgb_r8 <= vga_r & vga_r & vga_r(2 downto 1);
-            rgb_g8 <= vga_g & vga_g & vga_g(2 downto 1);
-            rgb_b8 <= vga_b & vga_b & vga_b(2 downto 1);
+            dac_r <= vga_r & vga_r & vga_r(2 downto 1);
+            dac_g <= vga_g & vga_g & vga_g(2 downto 1);
+            dac_b <= vga_b & vga_b & vga_b(2 downto 1);
          end if;
       end process;
 
-      oddr_hsync : ODDR
-      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
-      port map (Q => hsync_o, C => clk_video, CE => '1', D1 => hsync_n, D2 => hsync_n, R => '0', S => '0');
+      dac_bits <= dac_b & dac_g & dac_r;
 
-      oddr_vsync : ODDR
-      generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '1', SRTYPE => "SYNC")
-      port map (Q => vsync_o, C => clk_video, CE => '1', D1 => vsync_n, D2 => vsync_n, R => '0', S => '0');
-
-      gen_rgb : for i in 0 to 3 generate
-
-         oddr_r : ODDR
-         generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
-         port map (Q => rgb_r_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_r8(i), D2 => rgb_r8(i + 4), R => '0', S => '0');
-
-         oddr_g : ODDR
-         generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
-         port map (Q => rgb_g_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_g8(i), D2 => rgb_g8(i + 4), R => '0', S => '0');
-
-         oddr_b : ODDR
-         generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0', SRTYPE => "SYNC")
-         port map (Q => rgb_b_o(i), C => clk_vga_dac, CE => '1', D1 => rgb_b8(i), D2 => rgb_b8(i + 4), R => '0', S => '0');
-
+      gen_colour : for c in 0 to 2 generate
+         gen_bit : for n in 0 to 3 generate
+            pin : ODDR
+            generic map (DDR_CLK_EDGE => "SAME_EDGE", INIT => '0')
+            port map (
+               C  => clk_vga_dac,
+               CE => '1',
+               D1 => dac_bits(8 * c + n),
+               D2 => dac_bits(8 * c + n + 4),
+               R  => '0',
+               S  => '0',
+               Q  => dac_pins(4 * c + n)
+            );
+         end generate;
       end generate;
+
+      rgb_r_o <= dac_pins(3 downto 0);
+      rgb_g_o <= dac_pins(7 downto 4);
+      rgb_b_o <= dac_pins(11 downto 8);
 
    end generate;
 

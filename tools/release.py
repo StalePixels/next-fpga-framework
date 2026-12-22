@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: release archive
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Writes the release archive dist/next-fpga-framework-<VERSION>.tar.gz from
 the repository's last commit: the shell, the board build scripts, the
 microcontroller program, the preprocessing tool, and Kitchen Sink as the

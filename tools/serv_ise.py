@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: ISE copy of SERV
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Writes shell/serv_ise/: copies of the SERV files that use $clog2, with
 each $clog2(...) replaced by its value for the shell's SERV build (W = 1,
 register file width 2, no CSRs). ISE 14.7 does not accept $clog2 in
@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SRC = ROOT / "shell" / "upstream" / "serv"
+SRC = ROOT / "shell" / "third_party" / "serv"
 DST = ROOT / "shell" / "serv_ise"
 
 

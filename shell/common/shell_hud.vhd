@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- HUD overlay: 32 x 24 cells of 8 x 8 pixels over the core's picture, at
 -- the core's own resolution, with its top left pixel at (HUD_X0, HUD_Y0) in

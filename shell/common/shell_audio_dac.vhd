@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- First-order delta-sigma DAC for one analogue audio output. The pin's
 -- density of ones follows the sample: 16-bit signed in, offset to unsigned,

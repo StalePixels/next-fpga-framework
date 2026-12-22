@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: regression build
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Builds a core for all three boards and writes a table of each board's
 resources and timing to <core-dir>/build/regression.txt, to compare one
 shell version against another.

@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- The board-independent part of the shell: resets, the RESET button, the
 -- core, the VGA, HDMI and audio paths, and the idle levels of the board
@@ -27,11 +27,10 @@
 -- a game file through the download port (shell_ioctl), with the core held
 -- in reset.
 --
--- Input: both pad ports into joystick_0 and joystick_1 (the upstream
--- md6_joystick_connector_x2), and the matrix and PS/2 keyboards into the
--- key-state table and its views (shell_input_pkg), with NMI as the combo
--- modifier. The Next's ps2 setting gives the PS/2 keyboard's pins
--- (shell_ps2_ports).
+-- Input: both pad sockets into joystick_0 and joystick_1 (shell_pads), and
+-- the matrix and PS/2 keyboards into the key-state table and its views
+-- (shell_input_pkg), with NMI as the combo modifier. The Next's ps2 setting
+-- gives the PS/2 keyboard's pins (shell_ps2_ports).
 --
 -- Parts a core asks for in core.ini (shell_parts_pkg, shell_input_pkg), each
 -- built only then:
@@ -100,7 +99,7 @@ end entity;
 
 architecture rtl of shell_main is
 
-   -- the pad reader steps once every 4.57 us (128 clocks at 28 MHz upstream)
+   -- the pad reader's tick: 128 / 28 us, which is 4.57 us
    constant PAD_TICKS : positive := (CORE_CLOCK_HZ(0) / 1000 * 128 + 14_000) / 28_000;
 
    signal not_locked     : std_logic;
@@ -473,7 +472,7 @@ begin
    );
 
    ------------------------------------------------------------------
-   -- pads: both ports through the upstream reader, every 4.57 us
+   -- pads: both sockets through one reader, with a tick every 4.57 us
    ------------------------------------------------------------------
 
    process (i_clk_core(0))
@@ -489,23 +488,21 @@ begin
       end if;
    end process;
 
-   pads : entity work.md6_joystick_connector_x2
+   pads : entity work.shell_pads
    port map (
-      i_reset         => core_reset,
-      i_CLK_28        => i_clk_core(0),
-      i_CLK_EN        => pad_tick,
-      i_joy_1_n       => i_board.joyp1,
-      i_joy_2_n       => i_board.joyp2,
-      i_joy_3_n       => i_board.joyp3,
-      i_joy_4_n       => i_board.joyp4,
-      i_joy_6_n       => i_board.joyp6,
-      i_joy_9_n       => i_board.joyp9,
-      i_io_mode_en    => '0',
-      i_io_mode_pin_7 => '0',
-      o_joy_7         => joyp7,
-      o_joy_select    => joysel,
-      o_joy_left      => joy_left,
-      o_joy_right     => joy_right
+      i_clk    => i_clk_core(0),
+      i_reset  => core_reset,
+      i_tick   => pad_tick,
+      i_pin1   => i_board.joyp1,
+      i_pin2   => i_board.joyp2,
+      i_pin3   => i_board.joyp3,
+      i_pin4   => i_board.joyp4,
+      i_pin6   => i_board.joyp6,
+      i_pin9   => i_board.joyp9,
+      o_select => joyp7,
+      o_socket => joysel,
+      o_left   => joy_left,
+      o_right  => joy_right
    );
 
    ------------------------------------------------------------------

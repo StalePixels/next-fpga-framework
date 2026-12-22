@@ -1,5 +1,5 @@
 /* StalePixels FPGA Framework: the HUD and its menu
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  *
  * DRIVE opens and closes the menu. Up and down move, select (Enter, pad
  * fire) chooses, back (Space, the pad's second button) goes back. The menu

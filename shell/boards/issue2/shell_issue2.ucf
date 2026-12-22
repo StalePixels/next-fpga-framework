@@ -1,7 +1,9 @@
 # StalePixels FPGA Framework: Issue 2 (xc6slx16) pins and timing.
+# SPDX-License-Identifier: MPL-2.0
 #
-# Pin assignments are the lines of the upstream zxnext_pins_issue2.ucf for
-# the pins that are ports of shell_top_issue2, with one change: no PULLUP on
+# MPL-2.0 is for the lines after the pin assignments. The pin assignments are
+# the lines of zxnext_pins_issue2.ucf, from the ZX Spectrum Next core, for the
+# pins that are ports of shell_top_issue2, with one change: no PULLUP on
 # the expansion bus pins the shell always drives (busack, clk35, halt, iorq,
 # m1, mreq, rd, rfsh, wr, y). A pull-up on an output that is never released
 # does nothing, and ISE reports it (PhysDesignRules:781). That file carries
@@ -226,8 +228,8 @@ NET 'accel_io<26>'      LOC='E15'   | IOSTANDARD = LVCMOS33 | DRIVE = 2;
 NET 'accel_io<27>'      LOC='L14'   | IOSTANDARD = LVCMOS33 | DRIVE = 2;
 
 # Bidirectional pins with no pull resistor stay tri-state while the shell
-# releases them, as on the upstream core, rather than being trimmed to
-# unused pins with the default pull-down.
+# releases them. Without this, ISE trims them to unused pins, which have a
+# pull-down.
 
 NET "ram_data_io<*>" S;
 NET "keyb_row_o<*>" S;

@@ -1,5 +1,5 @@
 # StalePixels FPGA Framework: ZX Spectrum Next KS1 (Issue 2) build.
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 #
 #   xtclsh build.tcl <core-dir>
 #

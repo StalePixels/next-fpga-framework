@@ -15,13 +15,15 @@ On the KS1, a build with both VGA and HDMI is `core.bit`, one with VGA alone `co
 ## Layout
 
 ```
-LICENSE                 GPL-3
+LICENSE                 MPL-2.0
 VERSION                 the shell's version
 shell/
   common/               board-independent shell logic
     shell_main.vhd        resets, RESET button, the core, VGA, HDMI, audio, idle pins
     shell_pins_pkg.vhd    the board's pins as two records, and the outputs' idle levels
+    shell_debounce.vhd    debounce filter for the buttons
     shell_reset_button.vhd
+    shell_pads.vhd        reader for both pad sockets
     shell_vga.vhd         scan doubler
     shell_hdmi.vhd        frame-locked HDMI line buffers and timing
     shell_hdmi_out.vhd    HDMI coding with data islands, or DVI coding
@@ -41,8 +43,8 @@ shell/
     shell_sram.vhd        the core's SRAM port
     shell_sd.vhd          the SD card's handover to the core
     shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
-  upstream/             files copied unchanged from the ZX Spectrum Next core
-    serv/                 SERV, copied unchanged
+  third_party/          files of others, copied unchanged: the HDMI serialisers
+    serv/                 SERV
   serv_ise/             ISE copy of the SERV file that uses $clog2 (tools/serv_ise.py)
   boards/
     issue2/             board top, pin file (.ucf) and ISE build scripts
@@ -50,6 +52,8 @@ shell/
     issue5/             board top, pin file (.xdc) and Vivado build script
     issueN/parts/       pin timing for the SRAM port and the SD card, used only
                         in a build that has them
+    shell_reboot_s6.vhd   reboot from flash slot 0 on the Spartan-6 (Issue 2)
+    shell_reboot_a7.vhd   the same on the Artix-7 (Issue 4 and 5)
     shell_files.tcl     the file list the build scripts share
     vivado_build.tcl    the Vivado build, used by issue4 and issue5
 tools/
@@ -442,7 +446,7 @@ With HDMI audio, the shell sends the core's audio at 48 kHz to HDMI and to the D
 
 ### Pads
 
-Both pad ports read through the upstream `md6_joystick_connector_x2`, into `joystick_0` (left port) and `joystick_1` (right port). It reads 3-button and 6-button Megadrive pads, and one-button Atari-style joysticks (Kempston and Sinclair type) as directions and fire. One bit per button, '1' = pressed:
+`shell_pads` reads both pad ports, into `joystick_0` (left port) and `joystick_1` (right port). It reads 3-button and 6-button Megadrive pads, and Atari-style joysticks with one or two buttons (Kempston and Sinclair type) as directions and fire. Each port is read once in about 6 ms. One bit per button, '1' = pressed:
 
 | Bit | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -702,7 +706,7 @@ To create the file, the microcontroller takes a free entry in the folder's direc
 
 ## Board pins
 
-Every pin of each board is a port of its board top, with the upstream top level's name and direction, and reaches the inner shell. Inputs, and the input side of each bidirectional pin, go in through one record (`board_in_t`). Outputs come out through another (`board_out_t`), both in `shell_pins_pkg.vhd`. The board tops map the records onto each board's pins. An input a board does not have reads as 0. An output the shell does not use yet sits at the level the upstream top level gives it when its function is inactive: chip selects and strobes high, shared and open-drain lines released to high-Z.
+Every pin of each board is a port of its board top, with the name it has in the pin file, and reaches the inner shell. Inputs, and the input side of each bidirectional pin, go in through one record (`board_in_t`). Outputs come out through another (`board_out_t`), both in `shell_pins_pkg.vhd`. The board tops map the records onto each board's pins. An input a board does not have reads as 0. An output the shell does not use yet sits at the level it has when its function is inactive: chip selects and strobes high, shared and open-drain lines released to high-Z.
 
 On Issue 4 and 5, `XADC_VP` and `XADC_VN` are not ports: they are dedicated analogue pins that only an XADC primitive can use.
 
@@ -715,7 +719,7 @@ The HUD menu's Reset core and Exit to Next do the same as these.
 - A press of under one second resets the core when the button is released.
 - A hold of one second or more reboots the FPGA from flash slot 0, the anti-brick core, when the button is released.
 
-The button passes the same debounce filter as on the ZX Spectrum Next core, so an action follows release by about 80 ms. The reboot uses the upstream `flashboot` logic, `ICAP_SPARTAN6` on Issue 2 and `ICAPE2` on Issue 4 and 5.
+The button passes a debounce filter, so an action follows release by about 80 ms. The reboot sends the FPGA's IPROG command with flash address 0, through `ICAP_SPARTAN6` on Issue 2 (`shell_reboot_s6`) and `ICAPE2` on Issue 4 and 5 (`shell_reboot_a7`).
 
 ## Kitchen Sink
 
@@ -804,27 +808,26 @@ HDMI audio costs the most, so leave it out first when a core does not fit. The n
 
 `python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller program, the tools, and Kitchen Sink. The shell's version is in `VERSION`, and the HUD's About shows it.
 
-## Upstream files
+## Third-party files
 
-The board logic comes from the ZX Spectrum Next core, <https://gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA>, at commit `19bd117856bb522e93f65d47bbe79677ff6488bd`. These files in `shell/upstream/` are unchanged copies:
+The files in `shell/third_party/` are unchanged copies, each with its own licence:
 
-- `debounce.vhd`, from `cores/zxnext/src/misc/`
-- `flashboot.vhd` (Issue 2 reboot, `ICAP_SPARTAN6`), from `cores/zxnext/src/misc/`
-- `flashboot_256.vhd` (Issue 4 and 5 reboot, `ICAPE2`), from `cores/zxnext/src/misc/`
-- `hdmi_out_xilinx_s6.vhd` (Issue 2 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
-- `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5 HDMI serialiser), from `cores/zxnext/src/video/hdmi/xilinx/`
-- `md6_joystick_connector_x2.vhd` (both pad ports), from `cores/zxnext/src/input/`
+- `hdmi_out_xilinx_s6.vhd` (Issue 2 HDMI serialiser) and `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5) are by Davor Jadrijevic. They come from `cores/zxnext/src/video/hdmi/xilinx/` of the ZX Spectrum Next core, <https://gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA>, at commit `19bd117856bb522e93f65d47bbe79677ff6488bd`.
+- `serv/` is SERV, from the `rtl/` directory of <https://github.com/olofk/serv> at commit `f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8`.
 
-The pin and configuration settings in the board pin files are the upstream `zxnext_pins_issue2.ucf`, `zxnext_pins_issue4.xdc` and `zxnext_pins_issue5.xdc` lines for the board tops' ports. The Issue 2 file leaves out the pull-up on the ten expansion bus pins the shell always drives, and keeps the pins with no pull resistor as tri-state pins while released. The Issue 4 and 5 files waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table and the microcontroller's register file, which are LUT RAM on purpose, and add 0.1 ns of hold uncertainty to the clocks from the PLL and MMCM, so the router leaves every hold check at least that much margin. The Issue 5 VGA output follows the upstream `zxnext_top_issue5.vhd`.
+The shell uses `serv_top` and `serv_rf_ram_if` with its own register file RAM, in place of SERV's `serv_rf_top`. ISE does not accept `$clog2`, so `tools/serv_ise.py` writes `shell/serv_ise/serv_rf_ram_if.v`, the one file that uses it, with each `$clog2` replaced by its value for the shell's SERV build. Nothing else in that copy changes.
 
-SERV comes from <https://github.com/olofk/serv> at commit `f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8`. The files in `shell/upstream/serv/` are unchanged copies from its `rtl/` directory, with its ISC licence in `shell/upstream/serv/LICENSE`. The shell uses `serv_top` and `serv_rf_ram_if` with its own register file RAM, in place of SERV's `serv_rf_top`. ISE does not accept `$clog2`, so `tools/serv_ise.py` writes `shell/serv_ise/serv_rf_ram_if.v`, the one file that uses it, with each `$clog2` replaced by its value for the shell's SERV build. Nothing else in that copy changes.
+## Pin files
+
+The Issue 2 pin assignments are the lines of the ZX Spectrum Next core's `zxnext_pins_issue2.ucf` for the board top's ports, with the notice of its authors. They leave out the pull-up on the ten expansion bus pins the shell always drives, and keep the pins with no pull resistor as tri-state pins while released.
+
+The Issue 4 and 5 files have one line for each pin, grouped by what it connects to. They waive two checks on `bus_rd_n_io` alone (DRC RPBF-3 and methodology HPDR-1): the shell drives that pin and does not read it yet. They also waive methodology check SYNTH-5 for the key-state table and the microcontroller's register file, which are LUT RAM on purpose, and add 0.1 ns of hold uncertainty to the clocks from the PLL and MMCM, so the router leaves every hold check at least that much margin.
 
 ## Build warnings
 
-These warnings come from the upstream files and stay as they are:
+These warnings come from the HDMI serialiser files and stay as they are:
 
-- ISE `HDLCompiler:946` and Vivado `Synth 8-9112`: `flashboot.vhd` and `flashboot_256.vhd` pass an expression, not a signal, to the ICAP select port.
-- ISE `Xst:647`: `flashboot.vhd` does not use its `i_failid` input, and `hdmi_out_xilinx_s6.vhd` does not use `clock_pixel_i`.
+- ISE `Xst:647`: `hdmi_out_xilinx_s6.vhd` does not use `clock_pixel_i`.
 - ISE `Xst:1710` and `Xst:1895`: `hdmi_out_xilinx_s6.vhd` holds the constant HDMI clock pattern in registers, which ISE trims.
 - Vivado `Synth 8-7129`: `hdmi_out_xilinx_a7.vhd` does not use `clock_pixel_i` or `clock_tdms_n_i`.
 
@@ -844,4 +847,13 @@ Every input pin reaches the inner shell, which reads the buttons, pads, matrix k
 
 ## Licence
 
-GPL-3. The upstream board logic is GPL-3, so every core built into a bitstream with the shell must be GPL-3 compatible. The two HDMI serialiser files are under a BSD 2-clause licence, given in each file. SERV is under the ISC licence. The HUD font is the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
+The shell is under the Mozilla Public License 2.0, in `LICENSE`. A core that uses it can have any licence, also a closed one: the MPL covers the shell's files, not the files that a core adds. A shell file that you change and publish stays under MPL-2.0. With a bitstream, say where people can get the source of the shell files in it, your changes included.
+
+These parts have other notices, and they do not limit the licence of a core either:
+
+- the two HDMI serialiser files in `shell/third_party/`: BSD 2-clause, in each file;
+- SERV, in `shell/third_party/serv/` and `shell/serv_ise/`: ISC, in `shell/third_party/serv/LICENSE`;
+- the pin assignments in `shell/boards/issue2/shell_issue2.ucf`: the BSD-type notice of their authors, in the file;
+- the HUD font in `firmware/font.c`, which is also in `shell_mcu_program_pkg.vhd`: the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
+
+The BSD and ISC notices go with every release of a bitstream, for example in a text file beside it.

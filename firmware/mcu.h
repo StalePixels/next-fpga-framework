@@ -1,5 +1,5 @@
 /* StalePixels FPGA Framework: the microcontroller's hardware
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  *
  * Registers and memory as shell/common/shell_mcu.vhd gives them.
  */

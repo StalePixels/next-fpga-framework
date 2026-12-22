@@ -1,11 +1,11 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- RESET button.
 --
--- The button is debounced with the upstream debounce filter, in the same two
--- stages the ZX Spectrum Next core uses: a short noise filter, then about
--- 80 ms of stable level. The press acts on release:
+-- Two debounce filters in a row clean the button's level: the first takes out
+-- noise shorter than 16 clocks, the second waits for 80 ms without a change.
+-- The press acts on release:
 --
 --   released before LONG_PRESS_MS : o_core_reset pulses for RESET_PULSE_MS
 --   held for LONG_PRESS_MS or more: o_reboot rises and stays high
@@ -82,29 +82,13 @@ begin
       end if;
    end process;
 
-   db_noise : entity work.debounce
-   generic map (
-      INITIAL_STATE => '1',
-      COUNTER_SIZE  => 4          -- 16 clocks
-   )
-   port map (
-      clk_i         => i_clk,
-      clk_en_i      => '1',
-      button_i      => button_sync,
-      button_o      => button_noise_n
-   );
+   db_noise : entity work.shell_debounce
+   generic map (INITIAL_LEVEL => '1', COUNTER_SIZE => 4)   -- 16 clocks
+   port map (i_clk => i_clk, i_ce => '1', i_level => button_sync, o_level => button_noise_n);
 
-   db_bounce : entity work.debounce
-   generic map (
-      INITIAL_STATE => '1',
-      COUNTER_SIZE  => 3          -- 8 x 10 ms
-   )
-   port map (
-      clk_i         => i_clk,
-      clk_en_i      => db_tick,
-      button_i      => button_noise_n,
-      button_o      => button_db_n
-   );
+   db_bounce : entity work.shell_debounce
+   generic map (INITIAL_LEVEL => '1', COUNTER_SIZE => 3)   -- 8 x 10 ms
+   port map (i_clk => i_clk, i_ce => db_tick, i_level => button_noise_n, o_level => button_db_n);
 
    process (i_clk)
    begin

@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- The Next's matrix keyboard and its NMI combos, as key states for the
 -- key-state table.
@@ -8,7 +8,7 @@
 -- the 7 columns are read at the end of it, so the whole matrix every 5 ms.
 -- A key's state changes when two scans in a row agree.
 --
--- NMI (btn_multiface_n) passes the upstream debounce filter. Combos
+-- NMI (btn_multiface_n) passes two debounce filters, as RESET does. Combos
 -- (shell_keys_pkg): a digit pressed while NMI is held gives its function
 -- key. Then:
 --
@@ -60,6 +60,7 @@ architecture rtl of shell_matrix_keys is
    signal ms_tick    : std_logic := '0';
    signal db_count   : natural range 0 to 9 := 0;
    signal db_tick    : std_logic := '0';
+   signal nmi_sync_n : std_logic;
    signal nmi_noise_n : std_logic;
    signal nmi_n      : std_logic;
    signal nmi_d_n    : std_logic := '1';
@@ -136,13 +137,17 @@ begin
       end if;
    end process;
 
-   nmi_noise : entity work.debounce
-   generic map (INITIAL_STATE => '1', COUNTER_SIZE => 4)
-   port map (clk_i => i_clk, clk_en_i => '1', button_i => i_nmi_n, button_o => nmi_noise_n);
+   nmi_sync : entity work.shell_sync
+   generic map (INIT => '1')
+   port map (i_clk => i_clk, i_level => i_nmi_n, o_level => nmi_sync_n);
 
-   nmi_bounce : entity work.debounce
-   generic map (INITIAL_STATE => '1', COUNTER_SIZE => 3)
-   port map (clk_i => i_clk, clk_en_i => db_tick, button_i => nmi_noise_n, button_o => nmi_n);
+   nmi_noise : entity work.shell_debounce
+   generic map (INITIAL_LEVEL => '1', COUNTER_SIZE => 4)
+   port map (i_clk => i_clk, i_ce => '1', i_level => nmi_sync_n, o_level => nmi_noise_n);
+
+   nmi_bounce : entity work.shell_debounce
+   generic map (INITIAL_LEVEL => '1', COUNTER_SIZE => 3)
+   port map (i_clk => i_clk, i_ce => db_tick, i_level => nmi_noise_n, o_level => nmi_n);
 
    ------------------------------------------------------------------
    -- combos

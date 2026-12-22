@@ -1,12 +1,12 @@
 # StalePixels FPGA Framework
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 #
 # Sourced by the board build scripts. Sets:
 #   gen_files    the packages and the clock module that the tool writes to
 #                build/gen for this core and this board
 #   core_files   the core's HDL files, listed in build/gen/sources.txt
 #   shell_files  the shell's HDL files that every board uses. SERV's
-#                serv_rf_ram_if.v is not in it: Vivado takes the upstream
+#                serv_rf_ram_if.v is not in it: Vivado takes SERV's own
 #                file, ISE the copy in shell/serv_ise (tools/serv_ise.py).
 #   data_files   the core's memory files, listed in build/gen/data.txt
 #   constraint_files  the pin files of the shell's parts in this build, then
@@ -15,12 +15,12 @@
 # Needs core_dir, shell_dir and board set first.
 
 set shell_files [list \
-   $shell_dir/upstream/debounce.vhd \
-   $shell_dir/upstream/md6_joystick_connector_x2.vhd \
    $shell_dir/common/shell_pins_pkg.vhd \
    $shell_dir/common/shell_keys_pkg.vhd \
    $shell_dir/common/shell_sync.vhd \
+   $shell_dir/common/shell_debounce.vhd \
    $shell_dir/common/shell_reset_button.vhd \
+   $shell_dir/common/shell_pads.vhd \
    $shell_dir/common/shell_vga.vhd \
    $shell_dir/common/shell_tmds_channel.vhd \
    $shell_dir/common/shell_hdmi_island.vhd \
@@ -33,16 +33,16 @@ set shell_files [list \
    $shell_dir/common/shell_matrix_keys.vhd \
    $shell_dir/common/shell_key_table.vhd \
    $shell_dir/common/shell_hud.vhd \
-   $shell_dir/upstream/serv/serv_top.v \
-   $shell_dir/upstream/serv/serv_state.v \
-   $shell_dir/upstream/serv/serv_decode.v \
-   $shell_dir/upstream/serv/serv_immdec.v \
-   $shell_dir/upstream/serv/serv_bufreg.v \
-   $shell_dir/upstream/serv/serv_bufreg2.v \
-   $shell_dir/upstream/serv/serv_ctrl.v \
-   $shell_dir/upstream/serv/serv_alu.v \
-   $shell_dir/upstream/serv/serv_rf_if.v \
-   $shell_dir/upstream/serv/serv_mem_if.v \
+   $shell_dir/third_party/serv/serv_top.v \
+   $shell_dir/third_party/serv/serv_state.v \
+   $shell_dir/third_party/serv/serv_decode.v \
+   $shell_dir/third_party/serv/serv_immdec.v \
+   $shell_dir/third_party/serv/serv_bufreg.v \
+   $shell_dir/third_party/serv/serv_bufreg2.v \
+   $shell_dir/third_party/serv/serv_ctrl.v \
+   $shell_dir/third_party/serv/serv_alu.v \
+   $shell_dir/third_party/serv/serv_rf_if.v \
+   $shell_dir/third_party/serv/serv_mem_if.v \
    $shell_dir/common/shell_mcu_program_pkg.vhd \
    $shell_dir/common/shell_mcu.vhd \
    $shell_dir/common/shell_ioctl.vhd \

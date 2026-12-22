@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- Two-register synchroniser for a level that changes slowly compared with
 -- i_clk. The first register is named cdc_meta: the board constraint files

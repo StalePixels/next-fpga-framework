@@ -1,5 +1,5 @@
 /* StalePixels FPGA Framework: the HUD's built-in font
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  *
  * Tile codes 32 to 127 are the ZX Spectrum character set: the 96 glyphs
  * at 0x3D00-0x3FFF of the ZX Spectrum 48K ROM, copyright Amstrad, used

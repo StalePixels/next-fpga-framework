@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- The shell's microcontroller: SERV (RISC-V RV32I, bit-serial, no CSRs) with
 -- its register file in LUT RAM, a 16 KB RAM for program and data, an SPI

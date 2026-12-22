@@ -1,5 +1,5 @@
 # StalePixels FPGA Framework: the ISE project of the Issue 2 build.
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 #
 #   xtclsh project.tcl <core-dir>
 #
@@ -25,8 +25,8 @@ project set "Preferred Language" VHDL
 
 foreach f [concat $gen_files $core_files $shell_files \
       [list $shell_dir/serv_ise/serv_rf_ram_if.v \
-            $shell_dir/upstream/flashboot.vhd \
-            $shell_dir/upstream/hdmi_out_xilinx_s6.vhd $here/shell_top_issue2.vhd \
+            $shell_dir/boards/shell_reboot_s6.vhd \
+            $shell_dir/third_party/hdmi_out_xilinx_s6.vhd $here/shell_top_issue2.vhd \
             $here/shell_issue2.ucf] $constraint_files] {
    xfile add $f
 }

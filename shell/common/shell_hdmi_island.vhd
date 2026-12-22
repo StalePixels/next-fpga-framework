@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- HDMI data islands (HDMI 1.4 section 5.2.3): audio and InfoFrames.
 --

@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- The core's SRAM port: 16 bits wide, on clk(SRAM_CLOCK), one access at a
 -- time. It handles the pins, the timing, the byte lanes and the chip

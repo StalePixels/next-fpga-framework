@@ -1,20 +1,19 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- Board top for the ZX Spectrum Next KS1 (Issue 2), xc6slx16.
 --
--- Ports, directions and pin names follow the upstream zxnext_top_issue2.
--- Every pin goes to the inner shell: inputs in a board_in_t, outputs from
--- the board_out_t it drives (shell_pins_pkg). Cores never see pins.
+-- The port names are the names in the pin file, shell_issue2.ucf. Every pin
+-- goes to the inner shell: inputs in a board_in_t, outputs from the
+-- board_out_t it drives (shell_pins_pkg). Cores never see pins.
 --
 -- The four PS/2 pins, the bidirectional pins whose input side every build
 -- reads, have an explicit IOBUF each: with the output held off, ISE
 -- cannot find the pad net of an inferred IOBUF by name.
 --
--- Reboot to flash slot 0 uses the upstream flashboot (ICAP_SPARTAN6).
--- ICAP on the Spartan-6 needs a clock of 20 MHz or less, so flashboot runs
--- on the shell clock. HDMI uses the upstream Spartan-6 serialiser (ODDR2 on
--- the serialiser clock and its 180 degree copy).
+-- shell_reboot_s6 loads flash slot 0. It runs on the shell clock, because
+-- ICAP on the Spartan-6 needs 20 MHz or less. The HDMI serialiser is
+-- hdmi_out_xilinx_s6: ODDR2 on the serialiser clock and its 180 degree copy.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -29,86 +28,107 @@ use work.shell_parts_pkg.all;
 
 entity shell_top_issue2 is
    port (
-      clock_50_i        : in     std_logic;
-      btn_reset_n_i     : in     std_logic;
+      -- clock and buttons, low while pressed
+      clock_50_i        : in    std_logic;
+      btn_reset_n_i     : in    std_logic;
+      btn_divmmc_n_i    : in    std_logic;
+      btn_multiface_n_i : in    std_logic;
+
+      -- matrix keyboard
+      keyb_row_o        : out   std_logic_vector(7 downto 0);
+      keyb_col_i        : in    std_logic_vector(6 downto 0);
+
+      -- PS/2 socket
+      ps2_clk_io        : inout std_logic;
+      ps2_data_io       : inout std_logic;
+      ps2_pin6_io       : inout std_logic;
+      ps2_pin2_io       : inout std_logic;
+
+      -- pad sockets
+      joysel_o          : out   std_logic;
+      joyp1_i           : in    std_logic;
+      joyp2_i           : in    std_logic;
+      joyp3_i           : in    std_logic;
+      joyp4_i           : in    std_logic;
+      joyp6_i           : in    std_logic;
+      joyp7_o           : out   std_logic;
+      joyp9_i           : in    std_logic;
 
       -- VGA
-      rgb_r_o           : out    std_logic_vector(2 downto 0);
-      rgb_g_o           : out    std_logic_vector(2 downto 0);
-      rgb_b_o           : out    std_logic_vector(2 downto 0);
-      hsync_o           : out    std_logic;
-      vsync_o           : out    std_logic;
+      hsync_o           : out   std_logic;
+      vsync_o           : out   std_logic;
+      rgb_r_o           : out   std_logic_vector(2 downto 0);
+      rgb_g_o           : out   std_logic_vector(2 downto 0);
+      rgb_b_o           : out   std_logic_vector(2 downto 0);
 
       -- HDMI
-      hdmi_p_o          : out    std_logic_vector(3 downto 0);
-      hdmi_n_o          : out    std_logic_vector(3 downto 0);
+      hdmi_p_o          : out   std_logic_vector(3 downto 0);
+      hdmi_n_o          : out   std_logic_vector(3 downto 0);
 
-      -- the other pins
-      ram_addr_o        : out    std_logic_vector(18 downto 0);
-      ram_data_io       : inout  std_logic_vector(15 downto 0);
-      ram_oe_n_o        : out    std_logic;
-      ram_we_n_o        : out    std_logic;
-      ram_ce_n_o        : out    std_logic_vector( 3 downto 0);
-      ps2_clk_io        : inout  std_logic;
-      ps2_data_io       : inout  std_logic;
-      ps2_pin6_io       : inout  std_logic;
-      ps2_pin2_io       : inout  std_logic;
-      sd_cs0_n_o        : out    std_logic;
-      sd_cs1_n_o        : out    std_logic;
-      sd_sclk_o         : out    std_logic;
-      sd_mosi_o         : out    std_logic;
-      sd_miso_i         : in     std_logic;
-      flash_cs_n_o      : out    std_logic;
-      flash_sclk_o      : out    std_logic;
-      flash_mosi_o      : out    std_logic;
-      flash_miso_i      : in     std_logic;
-      flash_wp_o        : out    std_logic;
-      flash_hold_o      : out    std_logic;
-      joyp1_i           : in     std_logic;
-      joyp2_i           : in     std_logic;
-      joyp3_i           : in     std_logic;
-      joyp4_i           : in     std_logic;
-      joyp6_i           : in     std_logic;
-      joyp7_o           : out    std_logic;
-      joyp9_i           : in     std_logic;
-      joysel_o          : out    std_logic;
-      audioext_l_o      : out    std_logic;
-      audioext_r_o      : out    std_logic;
-      audioint_o        : out    std_logic;
-      ear_port_i        : in     std_logic;
-      mic_port_o        : out    std_logic;
-      btn_divmmc_n_i    : in     std_logic;
-      btn_multiface_n_i : in     std_logic;
-      keyb_row_o        : out    std_logic_vector( 7 downto 0);
-      keyb_col_i        : in     std_logic_vector( 6 downto 0);
-      bus_rst_n_io      : inout  std_logic;
-      bus_clk35_o       : out    std_logic;
-      bus_addr_o        : out    std_logic_vector(15 downto 0);
-      bus_data_io       : inout  std_logic_vector( 7 downto 0);
-      bus_int_n_io      : inout  std_logic;
-      bus_int_in_i      : in     std_logic;
-      bus_nmi_n_i       : in     std_logic;
-      bus_ramcs_io      : inout  std_logic;
-      bus_romcs_i       : in     std_logic;
-      bus_wait_n_i      : in     std_logic;
-      bus_halt_n_o      : out    std_logic;
-      bus_iorq_n_o      : out    std_logic;
-      bus_m1_n_o        : out    std_logic;
-      bus_mreq_n_o      : out    std_logic;
-      bus_rd_n_io       : inout  std_logic;
-      bus_wr_n_o        : out    std_logic;
-      bus_rfsh_n_o      : out    std_logic;
-      bus_busreq_n_i    : in     std_logic;
-      bus_busack_n_o    : out    std_logic;
-      bus_iorqula_n_i   : in     std_logic;
-      bus_y_o           : out    std_logic;
-      i2c_scl_io        : inout  std_logic;
-      i2c_sda_io        : inout  std_logic;
-      esp_gpio0_io      : inout  std_logic;
-      esp_gpio2_io      : inout  std_logic;
-      esp_rx_i          : in     std_logic;
-      esp_tx_o          : out    std_logic;
-      accel_io          : inout  std_logic_vector(27 downto 0)
+      -- audio and tape
+      audioext_l_o      : out   std_logic;
+      audioext_r_o      : out   std_logic;
+      audioint_o        : out   std_logic;
+      ear_port_i        : in    std_logic;
+      mic_port_o        : out   std_logic;
+
+      -- SRAM
+      ram_addr_o        : out   std_logic_vector(18 downto 0);
+      ram_data_io       : inout std_logic_vector(15 downto 0);
+      ram_ce_n_o        : out   std_logic_vector(3 downto 0);
+      ram_oe_n_o        : out   std_logic;
+      ram_we_n_o        : out   std_logic;
+
+      -- SD card
+      sd_cs0_n_o        : out   std_logic;
+      sd_cs1_n_o        : out   std_logic;
+      sd_sclk_o         : out   std_logic;
+      sd_mosi_o         : out   std_logic;
+      sd_miso_i         : in    std_logic;
+
+      -- configuration flash
+      flash_cs_n_o      : out   std_logic;
+      flash_sclk_o      : out   std_logic;
+      flash_mosi_o      : out   std_logic;
+      flash_miso_i      : in    std_logic;
+      flash_wp_o        : out   std_logic;
+      flash_hold_o      : out   std_logic;
+
+      -- I2C
+      i2c_scl_io        : inout std_logic;
+      i2c_sda_io        : inout std_logic;
+
+      -- ESP module
+      esp_tx_o          : out   std_logic;
+      esp_rx_i          : in    std_logic;
+      esp_gpio0_io      : inout std_logic;
+      esp_gpio2_io      : inout std_logic;
+
+      -- Pi accelerator header
+      accel_io          : inout std_logic_vector(27 downto 0);
+
+      -- expansion bus
+      bus_addr_o        : out   std_logic_vector(15 downto 0);
+      bus_data_io       : inout std_logic_vector(7 downto 0);
+      bus_clk35_o       : out   std_logic;
+      bus_rst_n_io      : inout std_logic;
+      bus_m1_n_o        : out   std_logic;
+      bus_mreq_n_o      : out   std_logic;
+      bus_iorq_n_o      : out   std_logic;
+      bus_rd_n_io       : inout std_logic;
+      bus_wr_n_o        : out   std_logic;
+      bus_rfsh_n_o      : out   std_logic;
+      bus_halt_n_o      : out   std_logic;
+      bus_wait_n_i      : in    std_logic;
+      bus_int_n_io      : inout std_logic;
+      bus_int_in_i      : in    std_logic;
+      bus_nmi_n_i       : in    std_logic;
+      bus_busreq_n_i    : in    std_logic;
+      bus_busack_n_o    : out   std_logic;
+      bus_romcs_i       : in    std_logic;
+      bus_ramcs_io      : inout std_logic;
+      bus_iorqula_n_i   : in    std_logic;
+      bus_y_o           : out   std_logic
    );
 end entity;
 
@@ -180,13 +200,12 @@ begin
       o_board       => board
    );
 
-   fpga_config : entity work.flashboot
+   -- flash slot 0 is at address 0: the anti-brick core
+   reboot_fpga : entity work.shell_reboot_s6
    port map (
-      i_CLK    => clk_shell,
-      i_reset  => shell_reset,
-      i_start  => reboot,
-      i_coreid => "00000",   -- slot 0, the anti-brick core
-      i_failid => "00000"
+      i_clk   => clk_shell,
+      i_reset => shell_reset,
+      i_start => reboot
    );
 
    -- HDMI serialiser

@@ -1,5 +1,5 @@
 /* StalePixels FPGA Framework: microcontroller memory layout
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  *
  * One RAM from address 0 holds the program, its data and the stack. The
  * bitstream loads the whole image, so .data needs no copy and .bss is zero.

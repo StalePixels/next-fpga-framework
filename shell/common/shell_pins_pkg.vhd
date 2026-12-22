@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- The board's pins, as one set for all three boards. Each board top maps
 -- its pins onto a board_in_t, which the inner shell (shell_main) reads, and
@@ -7,15 +7,14 @@
 -- drops outputs its board does not have, and gives '0' for inputs its
 -- board does not have.
 --
--- A pin the upstream top level can release has an _o (level) and an _oe
+-- A pin that can be released has an _o (level) and an _oe
 -- (drive enable) field; the board top drives _o when _oe is '1' and high-Z
--- otherwise. Group enables (bus_addr_oe, bus_ctrl_oe and so on) follow the
--- upstream top, which releases those pins together.
+-- otherwise. Group enables (bus_addr_oe, bus_ctrl_oe and so on) release
+-- the pins of a group together.
 --
--- BOARD_OUT_IDLE is the level the upstream zxnext_top_issue2, _issue4 and
--- _issue5 declare for each pin, which is also what they drive while the
--- function behind the pin is inactive: chip selects and strobes high,
--- open-drain and shared lines released.
+-- BOARD_OUT_IDLE is the level of each pin while nothing uses the function
+-- behind it: chip selects and strobes high, open-drain and shared lines
+-- released.
 --
 -- Board differences, handled in the board tops:
 --   ram_addr      Issue 2 uses bits 18:0, Issue 4 bits 19:0, Issue 5 all

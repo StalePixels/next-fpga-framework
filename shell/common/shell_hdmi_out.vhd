@@ -1,5 +1,5 @@
 -- StalePixels FPGA Framework
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: MPL-2.0
 --
 -- HDMI output encoding, after shell_hdmi's timing generator and line
 -- buffers. A build has one of the two (shell_audio_pkg HDMI_AUDIO):
