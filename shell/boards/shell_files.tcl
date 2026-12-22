@@ -114,3 +114,22 @@ proc part_constraints {} {
    return $out
 }
 set constraint_files [concat [part_constraints] [read_files $gen_dir/$board/constraints.txt]]
+
+# Copies a bitstream, with the core's name in its header. The Next firmware
+# tells the cores in its flash apart by the design name there, and every core
+# on the shell has the same board top. The FPGA does not read the header: 13
+# bytes, "a", a length of two bytes, and the design name with a zero byte.
+proc copy_bitstream {from to} {
+   global settings board
+   set f [open $from rb]
+   set bits [read $f]
+   close $f
+   if {[string index $bits 13] ne "a"} { error "$from: not a bitstream with a header" }
+   binary scan [string range $bits 14 15] S length
+   set name [string range $bits 16 [expr {15 + $length}]]
+   regsub {^[^.;]+(\.ncd)?} $name "$settings(dir)_$board" name
+   set f [open $to wb]
+   puts -nonewline $f [string range $bits 0 13][binary format S [string length $name]]$name
+   puts -nonewline $f [string range $bits [expr {16 + $length}] end]
+   close $f
+}

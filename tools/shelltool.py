@@ -1471,13 +1471,13 @@ begin
    port map (""", ",\n".join(maps), "   );", *rest, "", "end architecture;", ""])
 
 
-def build_settings(vp, inputs, parts):
+def build_settings(vp, inputs, core, parts):
     """build.txt, for the board build scripts: one key and value a line."""
     on = [name for name, flag in (("vga", vp["vga"]), ("hdmi", vp["hdmi"]),
                                   ("sram", parts["sram"] is not None), ("sd", parts["sd"]),
                                   ("mouse", inputs["mouse"])) if flag]
     lines = [f"part {name}" for name in on]
-    lines += [f"order {parts['order']}", f"effort {parts['effort']}"]
+    lines += [f"dir {core['dir']}", f"order {parts['order']}", f"effort {parts['effort']}"]
     if parts["cost_table"]:
         lines.append(f"cost_table {parts['cost_table']}")
     return "".join(line + "\n" for line in lines)
@@ -1498,7 +1498,7 @@ def prepare(core_dir, overlays):
     (gen / "shell_hud_pkg.vhd").write_text(vhdl_hud_pkg(video, core, src))
     (gen / "sources.txt").write_text("".join(f + "\n" for f in files))
     (gen / "data.txt").write_text("".join(f + "\n" for f in parts["data"]))
-    (gen / "build.txt").write_text(build_settings(vplan, inputs, parts))
+    (gen / "build.txt").write_text(build_settings(vplan, inputs, core, parts))
     out = core_dir / "build" / "out"
     out.mkdir(parents=True, exist_ok=True)
     (out / "shell.cfg").write_bytes(shell_cfg(core))

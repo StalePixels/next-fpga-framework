@@ -78,7 +78,7 @@ if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} {
    error "$board build failed: [get_property STATUS [get_runs impl_1]]"
 }
 file mkdir $core_dir/build/out
-file copy -force $impl_dir/shell_top_$board.bit $core_dir/build/out/$bit_name
+copy_bitstream $impl_dir/shell_top_$board.bit $core_dir/build/out/$bit_name
 puts "bitstream: $core_dir/build/out/$bit_name"
 
 set wns [get_property STATS.WNS [get_runs impl_1]]

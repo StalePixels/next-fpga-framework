@@ -38,7 +38,7 @@ if {![file exists $proj_dir/finished]} {
    exit 1
 }
 file mkdir $core_dir/build/out
-file copy -force $proj_dir/shell_top_issue2.bit $core_dir/build/out/$bit_name
+copy_bitstream $proj_dir/shell_top_issue2.bit $core_dir/build/out/$bit_name
 puts "bitstream: $core_dir/build/out/$bit_name"
 
 set f [open $proj_dir/shell_top_issue2.par r]

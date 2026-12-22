@@ -211,7 +211,7 @@ An option is read only from the section and key below. The tool ignores a key it
 |---|---|---|---|
 | `name` | text | none, required | The name in the HUD and in `core.cfg` |
 | `version` | text | none, required | The version in the HUD |
-| `dir` | 1 to 8 letters, digits, `_` or `-` | none, required | The core's folder on the SD card, `/machines/<dir>/`. The microcontroller finds it by its FAT short name. |
+| `dir` | 1 to 8 letters, digits, `_` or `-` | none, required | The core's folder on the SD card, `/machines/<dir>/`. The microcontroller finds it by its FAT short name. The build also puts it in the header of the bitstream, so give every core a `dir` of its own. |
 | `games` | `yes`, `no` | `no` | The game list in the HUD menu |
 | `maker`, `year`, `copyright`, `licence`, `author` | one line of text | not written | Information keys for `core.cfg` |
 | `firmware` | one entry a line | none | Lines for `core.cfg`, copied in order after the information keys |
@@ -814,6 +814,7 @@ HDMI audio costs the most, so leave it out first when a core does not fit. The n
 
 ### The Next's firmware
 
+- **The firmware tells the cores in its flash apart by the design name in the bitstream's header.** Two cores with the same name get each other's folder, and so each other's `core.cfg` and files. The build scripts write `<dir>_<board>` there. Copy the bitstream from `build/out/`, not from the project folder.
 - **The firmware loads a core's files only when the firmware starts the core,** from its core menu or with `.CORE`. A core that is started another way finds whatever was in the memory.
 - **The firmware stops with an error on the screen when a file in `core.cfg` is missing, and the core does not start.** It does not check what is in a file. A core that needs its files checks them itself, and shows the user what is wrong.
 
