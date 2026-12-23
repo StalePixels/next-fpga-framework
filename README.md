@@ -2,7 +2,7 @@
 
 StalePixels FPGA Framework: a common starting project for cores on the ZX Spectrum Next boards.
 
-The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. A core's picture goes out in one of two ways: fitted to a standard HDMI mode, or with the core's own timing as DVI (The two outputs). Kitchen Sink is the test core and the template to start a new core from. It uses every part of the shell except the SD card for the core and the `matrix` keyboard view.
+The shell wraps each board so a core never sees a pin. A core gives the shell MiSTer-style arcade video and audio, and the shell drives the board's VGA, HDMI and analogue audio outputs. A core's picture goes out in one of three ways: fitted to a standard HDMI mode, with the core's own timing as DVI, or as standard HDMI from whole frames in the SRAM (The kinds of output). Kitchen Sink is the test core and the template to start a new core from. It uses every part of the shell except the SD card for the core and the `matrix` keyboard view.
 
 | Board | FPGA | Toolchain | Bitstream |
 |---|---|---|---|
@@ -10,7 +10,7 @@ The shell wraps each board so a core never sees a pin. A core gives the shell Mi
 | Next KS2 (Issue 4) | `xc7a15tcsg324-1` | Vivado 2022.2 | `core2.bit` |
 | Next KS3 (Issue 5) | `xc7a35tcsg324-2` | Vivado 2022.2 | `core3.bit` |
 
-On the KS1, a build with both VGA and HDMI is `core.bit`, one with VGA alone `core-vga.bit`, and one with HDMI alone `core-hdmi.bit`. On every board, a build with `[video] timing = direct` has `-direct` before `.bit`: `core-direct.bit`, `core2-direct.bit`, `core3-direct.bit`, and `core-vga-direct.bit` and `core-hdmi-direct.bit` on the KS1.
+On the KS1, a build with both VGA and HDMI is `core.bit`, one with VGA alone `core-vga.bit`, and one with HDMI alone `core-hdmi.bit`. On every board, a build with `[video] timing = direct` has `-direct` before `.bit`: `core-direct.bit`, `core2-direct.bit`, `core3-direct.bit`, and `core-vga-direct.bit` and `core-hdmi-direct.bit` on the KS1. One with `timing = stored` has `-stored` in the same place.
 
 ## Layout
 
@@ -29,6 +29,12 @@ shell/
     shell_hdmi_out.vhd    HDMI coding, with the core's audio or with silence
     shell_hdmi_island.vhd HDMI data islands: audio packets and InfoFrames
     shell_dvi.vhd         DVI output with the core's own timing
+    shell_store.vhd       HDMI from whole frames in the SRAM
+    shell_store_code.vhd  its coder: the core's pixels to words
+    shell_store_mem.vhd   its frames in the SRAM
+    shell_store_show.vhd  its display side: words to pixels, HDMI timing
+    shell_sram_share.vhd  the SRAM port, shared between the core and the frames
+    shell_fifo.vhd        queue between two clocks
     shell_tmds_channel.vhd
     shell_audio.vhd       core audio to 48 kHz samples, sample rate converter
     shell_audio_dac.vhd   delta-sigma DAC for the analogue outputs
@@ -81,7 +87,7 @@ A build writes everything into the core's `build/` directory, which git ignores.
 A core is one `core_top` entity with MiSTer-style signals, a `core.ini` build description, and its HDL files. From those the shell gives it, on each board:
 
 - its clocks, from the 50 MHz board clock (The preprocessing tool);
-- VGA, with the scan doubler, and frame-locked HDMI with audio, or both with the core's own timing (Video, Audio);
+- VGA, with the scan doubler, and frame-locked HDMI with audio, or one of the two other kinds of output (Video, Audio);
 - the analogue audio outputs (Audio);
 - two pads and the matrix and PS/2 keyboards, through the views it asks for (Input);
 - the Next's machine settings (Machine settings);
@@ -133,7 +139,7 @@ vivado -mode batch -source shell/boards/issue4/build.tcl -tclargs cores/kitchens
 vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchensink
 ```
 
-To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio. The build scripts then build that variant into the same places. An overlay can also give a core its second kind of output (Both in one release).
+To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio. The build scripts then build that variant into the same places. An overlay can also give a core another kind of output (More than one kind in a release).
 
 When timing is not met, or a clock is over a limit of the part, the script says so and ends with an error. The bitstream and the reports are there all the same. When there is no bitstream, that is an error too.
 
@@ -146,11 +152,12 @@ The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg`, `s
 `shelltool.py prepare <core-dir> [<overlay.ini> ...]` reads `<core-dir>/core.ini`, then each overlay file in `<core-dir>` over it, and writes `<core-dir>/build/gen/`. A key in an overlay replaces the same key in `core.ini`.
 
 - `core_build_pkg.vhd`: the `core_build_pkg` package, with `CORE_CLOCKS` (the number of core clocks), `CORE_CLOCK_HZ` (their rates) and `AUDIO_SAMPLE_RATE`.
-- `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing. A build with `timing = direct` uses none of it.
+- `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing. A build with `timing = direct` uses none of it, and one with `stored` only the HDMI mode.
 - `shell_audio_pkg.vhd`: whether HDMI audio and the sample rate converter are in, and the rate the shell takes the core's samples at.
 - `shell_input_pkg.vhd`: the keyboard views, PC symbols, the NMI setting and the mouse port.
 - `shell_parts_pkg.vhd`: the kind of video output, and whether VGA, HDMI, the SRAM port and the SD card for the core are in the build.
-- `shell_hud_pkg.vhd`: where the HUD sits in the core's picture, unless `timing = direct`, and the core's folder name.
+- `shell_store_pkg.vhd`: where the frames are in the SRAM, for `timing = stored`.
+- `shell_hud_pkg.vhd`: where the HUD sits in the core's picture, for `timing = adapted`, and the core's folder name.
 - `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below, and the board's constant HDMI packets (`shell_packets_pkg`).
 - `issue2/shell_sram_pkg.vhd` and the same for `issue4` and `issue5`: the SRAM port's access times on that board, in clocks.
 - `issue2/constraints.txt` and the same for `issue4` and `issue5`: the core's constraint files for that board.
@@ -171,7 +178,7 @@ The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logi
 
 With `timing = direct`, the pixel clock and five times it are outputs of the same PLL as the core's clocks, and on the Spartan-6 the 180 degree copy of the second is too. There the second runs about 0.5 ns ahead of the pixel clock, for hold margin on the path to the serialiser. A core clock at the pixel rate shares the pixel clock's output. The PLL has 6 outputs, so with DVI the core can have 3 different rates on Issue 2, 4 on Issue 4 and 3 on Issue 5, the pixel rate included. One more stops the tool with an error.
 
-With `timing = adapted`, one more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. On the Spartan-6 the HDMI pixel clock runs about 0.5 ns behind the serialiser clock, which gives the path from the TMDS encoders to the serialiser hold margin. The tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error.
+With `adapted` and `stored`, one more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. On the Spartan-6 the HDMI pixel clock runs about 0.5 ns behind the serialiser clock, which gives the path from the TMDS encoders to the serialiser hold margin. For `adapted`, the tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error. For `stored` the pixel clock is 25.2 MHz.
 
 For HDMI audio the tool uses N = 6144, the HDMI recommendation for 48 kHz, and the whole CTS nearest to f_pixel × N / (128 × 48000). Audio samples go out at f_pixel × N / (128 × CTS), which is the rate the display rebuilds from N and CTS. That rate is within a few parts per million of 48 kHz.
 
@@ -240,14 +247,16 @@ The SRAM page in a `resource=`, `userfile=` or `config=` line is 0 to 15, and a 
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `timing` | `adapted`, `direct` | `adapted` | How the picture goes out: fitted to a standard HDMI mode, or with the core's own timing (The two outputs) |
+| `timing` | `adapted`, `direct`, `stored` | `adapted` | How the picture goes out: fitted to a standard HDMI mode, with the core's own timing, or from whole frames in the SRAM (The kinds of output) |
 | `pixel_rate` | MHz | none, required | The rate of `ce_pix`. The first clock is a whole multiple of it, 2 or more. With `direct` it can also be equal to it, and is 25 or more in a build with HDMI. |
 | `h_total`, `v_total` | pixels, lines | none, required with `adapted` | The whole line and the whole frame, blanking included |
 | `h_visible`, `v_visible` | pixels, lines | none, required with `adapted` | The visible part. At least 256 × 192, the size of the HUD. With HDMI, at most 1024 pixels, and at most 480 lines for a core of 55 Hz or more or 576 for a slower one. |
 | `vga` | `yes`, `no` | `yes` | VGA in the build |
 | `hdmi` | `yes`, `no` | `yes` | The HDMI connector in the build, with HDMI or, for `direct`, DVI. At least one of the two is `yes`. |
+| `index` | `yes`, `no` | `no` | The core gives the colour number of each pixel on `pix_index` (Stored). Only `stored` uses it, and needs it. |
+| `frames` | a byte address, such as `0x160000` | none, required with `stored` | Where the frames start in the SRAM, a multiple of 0x10000. They take 640 KB. |
 
-With `direct` the tool does not read the two totals and the two visible sizes, so a `core.ini` can keep them for its `adapted` build.
+With `direct` and `stored` the tool does not read the two totals and the two visible sizes, so a `core.ini` can keep them for its `adapted` build. The other kinds do not read `frames`.
 
 `[audio]`: the core's audio.
 
@@ -305,6 +314,7 @@ cost_table = 6
 | `[sd] core` | `yes`, `no` | `no` | The SD card goes to the core (SD card). Excludes `[core] games`. |
 | `[constraints] issue2`, `issue4`, `issue5` | constraint files | none | The core's own constraint files for that board, added after the shell's |
 | `[build] effort` | `normal`, `high` | `normal` | `high` makes the tools work harder to meet timing, and the build takes longer. On Issue 2 it sets XST, MAP and PAR to High effort, and MAP and PAR to the extra effort "Continue on Impossible". On Issue 4 and 5 it selects the implementation strategy `Performance_ExplorePostRoutePhysOpt`. |
+| `[build] goal` | `speed`, `area` | `speed` | Issue 2 only. What XST optimises the whole design for. `area` takes fewer LUTs, more so in a large core, and more block RAMs, because XST then puts small tables there (Hardware and tool limits). With `effort = high` it works in the same way. |
 | `[build] cost_table` | 1 to 100 | ISE's own | Issue 2 only. The placer's start point. Another value gives another placement, which can meet timing when one does not. |
 
 These cannot go together, and the tool stops with an error:
@@ -312,6 +322,7 @@ These cannot go together, and the tool stops with an error:
 - `[video] vga = no` and `hdmi = no`
 - `[video] timing = direct` and `[audio] hdmi = yes`, unless `[video] hdmi = no`
 - `[video] timing = direct` and `pixel_rate` below 25, unless `[video] hdmi = no`
+- `[video] timing = stored` and `[video] hdmi = no`, or no `[sram]` section, or `index = no`
 - `[core] games = yes` and `[sd] core = yes`
 - `[input] symbols = yes` and the `matrix` view, or `symbols = yes` with no `event` view
 
@@ -366,7 +377,7 @@ Every core has these ports. All are synchronous to `clk(0)`, whatever other cloc
 | `reset` | 1 while the clocks start, for 2 ms after a short press of RESET, for 20 ms after the HUD's Reset core, and while a game file loads |
 | `ce_pix` | 1 for one clock in every (`clk(0)` rate / `pixel_rate`) |
 | `R`, `G`, `B` | Colour. A core with fewer bits ties the low bits to 0. |
-| `HSync`, `VSync` | Active high. With `timing = direct`, the levels the display gets. |
+| `HSync`, `VSync` | Active high. With `timing = direct` or `stored`, the levels the display gets. |
 | `HBlank`, `VBlank` | 1 outside the visible part, which `core.ini` gives for `adapted`. The first visible line after VBlank starts the core's frame for HDMI. |
 | `AUDIO_L`, `AUDIO_R` | The audio, signed when `AUDIO_S` is 1 and unsigned when it is 0 |
 | `joystick_0`, `joystick_1` | The left and right pad (Pads) |
@@ -381,6 +392,9 @@ The core does not wait for the SD card: `reset` goes low as soon as the clocks r
 A core that asks for a part has the part's ports too. A core that does not ask for it leaves them out:
 
 ```vhdl
+      -- [video] index = yes, on clk(0), with R, G and B
+      pix_index  : out std_logic_vector(7 downto 0);
+
       -- [sram], on the clock it names
       sram_ready : in  std_logic;
       sram_req   : out std_logic;
@@ -405,7 +419,7 @@ A core that asks for a part has the part's ports too. A core that does not ask f
       ps2_b_dat_low : out std_logic
 ```
 
-The ports of a part have their own clock and their own reset behaviour:
+`pix_index` is like `R`, `G` and `B` (Stored). The ports of the other parts have their own clock and their own reset behaviour:
 
 | Ports | Clock | On a core reset |
 |---|---|---|
@@ -423,26 +437,28 @@ See SRAM, SD card and Mouse port.
 
 The VGA port is RGB333: the shell takes the top three bits of each channel and sends black during HBlank and VBlank. Issue 2 and Issue 4 drive three resistor-ladder bits per channel. Issue 5 drives an ADV7125 DAC: the shell widens each channel to 8 bits by repeating its three bits.
 
-### The two outputs
+### The kinds of output
 
 `[video] timing` chooses how the core's picture reaches the display:
 
-| | `adapted` | `direct` |
-|---|---|---|
-| For | cores with one fixed timing, such as arcade cores | cores with timings made for a monitor, also when they change while the core runs, such as a PC with a VGA card |
-| On the HDMI connector | HDMI: 720 × 480 or 720 × 576, the CEA-861 modes, at the core's frame rate | DVI: the core's own pixels, lines, syncs and pixel clock |
-| On VGA | the core's picture through the scan doubler, or as it is with the Next's `scandoubler` off | the same timing as on DVI |
-| Core timings | one, given in `core.ini`, that the line buffer can hold | any, from a 25 MHz pixel rate up. VGA alone takes slower ones too. |
-| Sound over the HDMI connector | yes, with `[audio] hdmi` | no: DVI has none |
-| Size on the KS1 | 1,730 LUTs, 17 block RAMs, 2 PLLs, 1 DCM. With HDMI audio 2,270 LUTs. | 1,420 LUTs, 10 block RAMs, 1 PLL, no DCM |
+| | `adapted` | `direct` | `stored` |
+|---|---|---|---|
+| For | cores with one fixed timing, such as arcade cores | cores with timings made for a monitor, also when they change while the core runs, such as a PC with a VGA card | the same cores, for a display that does not take their timings, or with sound over HDMI |
+| On the HDMI connector | HDMI: 720 × 480 or 720 × 576, the CEA-861 modes, at the core's frame rate | DVI: the core's own pixels, lines, syncs and pixel clock | HDMI: 640 × 480 at 60 Hz, a CEA-861 mode, always |
+| On VGA | the core's picture through the scan doubler, or as it is with the Next's `scandoubler` off | the same timing as on DVI | the core's own timing |
+| Core timings | one, given in `core.ini`, that the line buffer can hold | any, from a 25 MHz pixel rate up. VGA alone takes slower ones too. | any |
+| Colours | 24 bits | 24 bits | 24 bits, of 256 numbers |
+| Sound over the HDMI connector | yes, with `[audio] hdmi` | no: DVI has none | yes, with `[audio] hdmi` |
+| SRAM | none | none | 640 KB, and part of its time |
+| Size on the KS1 | 1,810 LUTs, 17 block RAMs, 2 PLLs, 1 DCM. With HDMI audio 2,270 LUTs. | 1,420 LUTs, 10 block RAMs, 1 PLL, no DCM | 3,450 LUTs, 18 block RAMs, 2 PLLs, 1 DCM. With HDMI audio 3,950 LUTs. |
 
-The sizes are whole builds of one small core with a 640 × 480 picture, on both VGA and the HDMI connector. An `adapted` core of 512 visible pixels or fewer needs 3 block RAMs less (Size on Issue 2).
+The sizes are whole builds of one small core with a 640 × 480 picture, on both VGA and the HDMI connector. For `stored` the core has the ports it needs too. An `adapted` core of 512 visible pixels or fewer needs 3 block RAMs less (Size on Issue 2).
 
 `direct` changes nothing in the core's timing, so the display must take it. If it cannot, it shows no picture, and the shell does not step in.
 
-#### Both in one release
+#### More than one kind in a release
 
-A core can come in both kinds, and the user takes the one that suits their display. Build the core twice, the second time with an overlay in the core's folder. For a `core.ini` with `timing = adapted`, `direct.ini` is:
+A core can come in more than one kind, and the user takes the one that suits their display. Build the core once for each kind, with an overlay in the core's folder. For a `core.ini` with `timing = adapted`, `direct.ini` is:
 
 ```
 [video]
@@ -459,9 +475,9 @@ python3 tools/shelltool.py prepare cores/mycore direct.ini
 xtclsh shell/boards/issue2/build.tcl cores/mycore
 ```
 
-The names differ, so `build/out/` then has both bitstreams, `core.bit` and `core-direct.bit`. Everything else in the folder serves both.
+The names differ, so `build/out/` then has both bitstreams, `core.bit` and `core-direct.bit`. Everything else in the folder serves both. A `stored` build works in the same way: with `index = yes`, `frames` and `[sram]` in `core.ini`, its overlay is `timing = stored` alone.
 
-The Next's firmware loads one name for each board from `/machines/<dir>/`: `core.bit` on the KS1, `core2.bit` on the KS2 and `core3.bit` on the KS3. To use the other kind, the user renames the one that is there, for example to `core-adapted.bit`, and then renames `core-direct.bit` to `core.bit`, or the KS2 or KS3 file in the same way. The other names can stay in the folder.
+The Next's firmware loads one name for each board from `/machines/<dir>/`: `core.bit` on the KS1, `core2.bit` on the KS2 and `core3.bit` on the KS3. To use another kind, the user renames the one that is there, for example to `core-adapted.bit`, and then renames `core-direct.bit` to `core.bit`, or the KS2 or KS3 file in the same way. The other names can stay in the folder.
 
 ### Direct
 
@@ -473,6 +489,51 @@ The Next's firmware loads one name for each board from `/machines/<dir>/`: `core
 - **Blanking of more than 128 pixels** has to come at least every 50 ms, for the receiver to find the start of each symbol (DVI 1.0, section 3.3.2). A vertical blanking of one whole line does that.
 - **The coding is DVI 1.0.** Colour goes out at 8 bits a channel while the core shows a pixel, and the two syncs while it blanks. There are no data islands, so no audio and no InfoFrame. HDMI is backward compatible with DVI 1.0 (CEA-861-D, section 6).
 - **The signal is the core's.** When the core stops its video, in reset for example, both outputs stop.
+
+### Stored
+
+The shell keeps the core's last frames in the SRAM. HDMI shows them at a rate of its own, 60 Hz, so the display never sees a change of timing.
+
+- **Every picture on HDMI is one whole frame of the core**, with every pixel and colour that the core sent. When the core is faster than 60 Hz, some of its frames are left out. When it is slower, some show twice. During a change of timing the last whole frame stays.
+- **The picture is in the middle of 640 × 480.** One of 320 pixels or fewer shows twice as wide, and one of 240 lines or fewer twice as high. Of a line of more than 640 pixels, or a frame of more than 480 lines, evenly spaced ones are left out.
+- **VGA has the core's own timing**, as with `direct`: the same rules for `HSync`, `VSync` and `ce_pix`, and no scan doubler.
+- **`pix_index` is the number of the pixel's colour**, 0 to 255, beside `R`, `G` and `B`. The shell stores the numbers, and learns the colour of each one from the pixels, so the core has no palette to send. A core can number its colours as it likes: numbers below 16 for a picture of 16 colours take half the SRAM time of larger ones.
+- **A number has one colour in each line.** It can have another in the next line, so changes of the palette on the way down the picture are exact. When it changes inside a line, that line has the last colour on HDMI. VGA shows the change as it is.
+- **`HBlank` is on every line, and lasts 10 pixels or more. `VBlank` lasts two lines or more.** The first clock is 2 or more times `pixel_rate`.
+- **The first frame after a change of the line's width is left out**, and so is one in which it changes.
+
+#### SRAM space
+
+`stored` is for boards with 2 MB of SRAM or more. The frames take 640 KB, from `[video] frames`, and the core leaves that range alone. The tool cannot see how much SRAM is fitted: with a `frames` range that a board does not have, the picture is wrong on that board. A KS1 can have 1 MB.
+
+#### SRAM time
+
+The shell packs each line before it writes it. Parts that are the same as in the line above, areas of one colour and text take almost nothing, and pixels that the core shows twice are stored once. Frames that are not needed are not written: while the picture stands still only every 32nd, and only every second one of a picture that takes 192 KB or more.
+
+The share of the port's time, at 100 MHz, for frames of 69 Hz with 400 lines and 59 Hz with 480:
+
+| Picture | Reads | Writes | Together | While it stands still |
+|---|---|---|---|---|
+| 80-column text, half of the cells filled | 2% | 3% | 5% | 2% |
+| 80-column text, every cell, in 15 colours | 6% | 8% | 15% | 7% |
+| 320 × 200 in 256 colours, games | 2 to 5% | 3 to 6% | 6 to 10% | 3 to 5% |
+| 320 × 200 in 256 colours, the most | 6% | 8% | 14% | 6% |
+| 640 × 480 in 16 colours, a desktop | 1 to 3% | 1 to 4% | 2 to 7% | 1 to 3% |
+| 640 × 480 in 16 colours, the most | 14% | 18% | 32% | 15% |
+| 640 × 480 in 256 colours, a desktop | 1% | 2% | 3% | 1% |
+| 640 × 480 in 256 colours, a photo | 23% | 15%, every second frame | 38% | 24% |
+| 640 × 480 in 256 colours, the most | 28% | 18%, every second frame | 46% | 29% |
+
+"The most" is a picture of random pixels, new in each frame. A frame that is written takes twice the 18% for as long as the core sends it.
+
+#### The core's SRAM port
+
+The port works as in SRAM below, and waits longer:
+
+- **A request waits for four accesses of the shell at most**, after the core's own that still runs. At 100 MHz that is 160 ns. Without a request of the core the shell uses the port as it needs it.
+- HDMI gets its words first. It has them also when the core asks for the port in every clock.
+- When there is not enough time to write a whole frame, the shell leaves that frame out, and HDMI shows the one before again. `clocks.txt` gives the accesses that the port has for the frames beside a core that always writes, and what the largest pictures need. At 100 MHz and 150 MHz new frames keep coming also beside such a core. When the port has fewer than the pictures need, as at 50 MHz, a large picture that keeps changing can stand still while the core uses the port all the time.
+- The tool stops with an error when the `[sram]` clock is too slow for HDMI itself.
 
 ### Adapted on VGA
 
@@ -601,7 +662,7 @@ The shell follows the setting in every build. A core never sees it, and never ex
 
 ## SRAM
 
-`core.ini` `[sram]` gives the core one 16-bit SRAM port, the same on every board. The core arbitrates between its own users.
+`core.ini` `[sram]` gives the core one 16-bit SRAM port, the same on every board. The core arbitrates between its own users. With `[video] timing = stored` the shell uses the SRAM too, and the port can wait longer (The core's SRAM port).
 
 | Board | SRAM | Word address bits |
 |---|---|---|
@@ -676,7 +737,7 @@ The shell's microcontroller reads the Next's machine settings from `/machines/ne
 
 | Bit | Meaning |
 |---|---|
-| 0 | `scandoubler`: 1 turns the VGA scan doubler on. With `timing = direct` the shell only passes it on. |
+| 0 | `scandoubler`: 1 turns the VGA scan doubler on. With `timing = direct` and `stored` the shell only passes it on. |
 | 1 | `50_60hz`: 0 for 50 Hz, 1 for 60 Hz. The shell only passes it on. |
 | 2 | `hdmisound`: 0 mutes HDMI audio |
 | 3 | 1 when an SD card answered |
@@ -694,7 +755,7 @@ The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the car
 
 The HUD is a ZX Spectrum-style overlay: 32 × 24 cells of 8 × 8 pixels in the middle of the core's visible picture, at the core's own resolution. It mixes into the core's colour before the VGA and HDMI paths, so it shows on HDMI, on 31 kHz VGA and on 15 kHz VGA.
 
-With `timing = direct` the HUD measures the picture that the core sends, and takes the middle of it. A HUD pixel is two pixels wide in a picture of 512 pixels or more, and two lines high in one of 320 lines or more. In a picture of 320 to 383 lines the outer rows of cells are cut, which the menu does not use. When the timing changes, the HUD has its new place by the second whole frame. HBlank must come on each visible line, 8 clocks of `clk(0)` or longer.
+With `timing = direct`, and on VGA with `stored`, the HUD measures the picture that the core sends, and takes the middle of it. A HUD pixel is two pixels wide in a picture of 512 pixels or more, and two lines high in one of 320 lines or more. In a picture of 320 to 383 lines the outer rows of cells are cut, which the menu does not use. When the timing changes, the HUD has its new place by the second whole frame. HBlank must come on each visible line, 8 clocks of `clk(0)` or longer. On HDMI with `stored` the HUD is on the 640 × 480 picture, twice its size, and the core's timing does not move it.
 
 - 128 tiles of 1 bit per pixel, 8 bytes each.
 - A tilemap and an attribute map, one byte per cell each. The attribute is the Spectrum's: ink, paper and bright. Bit 7, the Spectrum's flash bit, makes the cell transparent: the core's picture shows and the tile is not drawn.
@@ -853,7 +914,7 @@ These hold for every core on these boards. Each says why, and what to do.
 
 ### ISE, Issue 2
 
-- **Start-up contents of a 9 Kbit block RAM (`RAMB8BWER`) can be wrong on the Spartan-6.** ISE gives the warning `PhysDesignRules:2410`, and Xilinx Answer Record 39999 describes it. ISE picks this block RAM for a small memory, such as a 256 × 8 ROM. Give a small memory with start-up contents the attribute `ram_style` or `rom_style` with the value `distributed`, which puts it in LUTs, or make it 2048 × 8 or larger, which needs an 18 Kbit block RAM. The map report lists the number of `RAMB8BWER`s. The shell's own memories follow this rule.
+- **Start-up contents of a 9 Kbit block RAM (`RAMB8BWER`) can be wrong on the Spartan-6.** `[build] goal = area` makes ISE do so far more often, also for a table that the HDL writes as a constant. ISE gives the warning `PhysDesignRules:2410`, and Xilinx Answer Record 39999 describes it. ISE picks this block RAM for a small memory, such as a 256 × 8 ROM. Give a small memory with start-up contents the attribute `ram_style` or `rom_style` with the value `distributed`, which puts it in LUTs, or make it 2048 × 8 or larger, which needs an 18 Kbit block RAM. The map report lists the number of `RAMB8BWER`s. The shell's own memories follow this rule.
 - **A nearly full design meets or misses timing with the placer's start point.** Try several `[build] cost_table` values before a change to the design.
 - **ISE cannot find the pad of an inferred bidirectional buffer that is never driven.** Use an explicit `IOBUF` for a pin that is only read.
 - **`xtclsh` can crash as it exits after a good build.** Judge a build by its files, as `build.tcl` does.
@@ -875,13 +936,14 @@ An `xc6slx16` has 9,112 LUTs, 32 block RAMs of 18 Kbit, 2 PLLs and 4 DCMs. What 
 | `[audio] hdmi` | 450 | 600 | 0 | |
 | `[video] vga` | 50 | 90 | 1 | |
 | `h_visible` above 512, with HDMI | 70 | 10 | 3 | |
-| `[video] timing = direct` in place of `adapted`, 640 pixels wide, no HDMI audio | 360 fewer | 120 fewer | 7 fewer | 1 PLL, 1 DCM and 1 clock buffer fewer |
+| `[video] timing = stored` in place of `direct`, no HDMI audio | 2,020 | 1,540 | 8 | 1 PLL, 1 DCM, 1 clock buffer |
+| `[video] timing = direct` in place of `adapted`, 640 pixels wide, no HDMI audio | 390 fewer | 110 fewer | 7 fewer | 1 PLL, 1 DCM and 1 clock buffer fewer |
 | `[sram]`, with a small user in the core | 100 | 70 | 0 | |
 | `[sd] core`, with a small user in the core | 80 | 70 | 0 | |
 | `[input] mouse`, with a small user in the core | 80 | 20 | 0 | |
 | `[input] symbols` | none | none | 0 | |
 
-HDMI audio costs the most, so leave it out first when a core does not fit. The next is one of the two video outputs, and HDMI gives back far more than VGA. A core with timings that a display takes as they are can use `timing = direct`.
+HDMI audio costs the most, so leave it out first when a core does not fit. The next is one of the two video outputs, and HDMI gives back far more than VGA. A core with timings that a display takes as they are can use `timing = direct`. `stored` takes more than a fifth of the LUTs, so it is for the KS2 and the KS3 first, and for a small core on the KS1.
 
 ### The Next's firmware
 

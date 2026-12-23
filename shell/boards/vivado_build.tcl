@@ -6,7 +6,7 @@
 #
 # Makes the project <core-dir>/build/<board>/<board>.xpr, runs it to a
 # bitstream, and copies the bitstream to <core-dir>/build/out/<bit_name>, with
-# "-direct" before ".bit" in a build with [video] timing = direct.
+# "-direct" or "-stored" before ".bit" with that [video] timing.
 # The project stays there and opens in the Vivado GUI.
 #
 # When timing is not met, or a clock is over a limit of the part (a pulse

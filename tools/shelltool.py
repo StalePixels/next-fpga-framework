@@ -15,6 +15,7 @@ an overlay replaces the same key in core.ini), and writes into
     shell_audio_pkg.vhd     audio settings: HDMI audio, the sample rate converter
     shell_input_pkg.vhd     input settings: keyboard views, symbols, NMI, mouse port
     shell_parts_pkg.vhd     the parts in this build: VGA, HDMI, SRAM, SD card
+    shell_store_pkg.vhd     the frame store's place in the SRAM
     shell_hud_pkg.vhd       the HUD's place in the core's picture, the core's
                             folder on the SD card
     issueN/shell_clocks.vhd one clock module per board, from the 50 MHz input,
@@ -149,7 +150,21 @@ HDMI_AUDIO_CTS_MAX = 2 ** 20 - 1
 # How the picture reaches VGA and the HDMI pins, [video] timing:
 #   adapted  VGA through the scan doubler, HDMI in a CEA-861 mode
 #   direct   both with the core's own timing, DVI coding on the HDMI pins
-VIDEO_TIMINGS = ("adapted", "direct")
+#   stored   VGA with the core's own timing, HDMI in a CEA-861 mode from whole
+#            frames in the SRAM
+VIDEO_TIMINGS = ("adapted", "direct", "stored")
+
+# The frame store (timing = stored): its HDMI mode, two buffers of 160 K words,
+# and the granule of its place in the SRAM. The display takes at most this many
+# words in a line, and shell_sram_share gives the store four accesses for
+# each one of the core.
+STORE_MODE = "640x480p"
+STORE_PIXEL_HZ = 25_200_000
+STORE_BYTES = 2 * 160 * 1024 * 2
+STORE_ALIGN = 64 * 1024
+STORE_LINE_WORDS = 341
+STORE_FRAME_WORDS = 480 * 322
+SRAM_BYTES_MAX = 4 * 1024 * 1024
 
 # A DVI receiver locks to clocks from this rate up (DVI 1.0 section 3.3.1), and
 # HDMI has the same limit (HDMI 1.4 section 6.4).
@@ -173,6 +188,7 @@ SRAM_NS = dict(read=30, enable=20, write=20)
 # CEA-861 modes: (active, front porch, sync, back porch) for H and V, and
 # the 4:3 video identification code. Both have negative syncs.
 HDMI_MODES = {
+    "640x480p": dict(h=(640, 16, 96, 48), v=(480, 10, 2, 33), vic=1),
     "480p": dict(h=(720, 16, 62, 60), v=(480, 9, 6, 30), vic=2),
     "576p": dict(h=(720, 12, 64, 68), v=(576, 5, 5, 39), vic=17),
 }
@@ -264,9 +280,11 @@ def read_core(core_dir, overlays):
     if not clocks:
         raise ToolError(f"{path}: [clocks] lists no clocks")
     video = dict(pixel_rate=ini_number(path, ini, "video", "pixel_rate") * 1e6)
-    video["direct"] = ini_choice(path, ini, "video", "timing", "adapted",
-                                 VIDEO_TIMINGS) == "direct"
-    if not video["direct"]:
+    video["timing"] = ini_choice(path, ini, "video", "timing", "adapted", VIDEO_TIMINGS)
+    video["direct"] = video["timing"] == "direct"
+    video["stored"] = video["timing"] == "stored"
+    video["index"] = ini_choice(path, ini, "video", "index", "no") == "yes"
+    if video["timing"] == "adapted":
         for key in ("h_total", "v_total", "h_visible", "v_visible"):
             video[key] = ini_number(path, ini, "video", key, int)
         if video["h_visible"] > video["h_total"] or video["v_visible"] > video["v_total"]:
@@ -282,6 +300,8 @@ def read_core(core_dir, overlays):
     audio = dict(rate=ini_number(path, ini, "audio", "sample_rate", int))
     audio["converter"] = ini_choice(path, ini, "audio", "converter", "no") == "yes"
     audio["hdmi"] = ini_choice(path, ini, "audio", "hdmi", "no") == "yes" and video["hdmi"]
+    if video["stored"]:
+        read_store(path, ini, video)
     if video["direct"] and audio["hdmi"]:
         raise ToolError(f"{path}: [video] timing = direct and [audio] hdmi = yes: direct "
                         f"sends DVI, which has no audio. Set [audio] hdmi = no, or "
@@ -345,10 +365,32 @@ def read_core(core_dir, overlays):
             raise ToolError(f"{path}: [core] firmware '{line}': the SRAM page must be 0 to "
                             f"{FIRMWARE_PAGE_MAX}, the ones above do not keep their "
                             f"contents while the core loads")
-    if not video["direct"] and (video["h_visible"] < HUD_W or video["v_visible"] < HUD_H):
+    if video["timing"] == "adapted" and (video["h_visible"] < HUD_W or video["v_visible"] < HUD_H):
         raise ToolError(f"{path}: [video] the visible picture is smaller than the "
                         f"{HUD_W} x {HUD_H} HUD")
     return clocks, video, audio, inputs, files, core, parts
+
+
+def read_store(path, ini, video):
+    """What timing = stored needs: HDMI, the colour numbers, the SRAM port, and
+    the place of the frames in the SRAM, video["store"], a word address."""
+    where = f"{path}: [video] timing = stored"
+    if not video["hdmi"]:
+        raise ToolError(f"{where} is a way to HDMI: with hdmi = no, set timing = direct")
+    if not video["index"]:
+        raise ToolError(f"{where} needs index = yes, and pix_index on core_top")
+    if "sram" not in ini:
+        raise ToolError(f"{where} keeps frames in the SRAM: it needs an [sram] section")
+    text = ini["video"].get("frames", "").strip()
+    try:
+        at = int(text, 0)
+    except ValueError:
+        raise ToolError(f"{where} needs frames, the first byte address of "
+                        f"{STORE_BYTES // 1024} KB of SRAM, for example 0x160000")
+    if at < 0 or at % STORE_ALIGN or at + STORE_BYTES > SRAM_BYTES_MAX:
+        raise ToolError(f"{path}: [video] frames = {text}: the address must be a multiple of "
+                        f"0x{STORE_ALIGN:x}, with {STORE_BYTES // 1024} KB after it")
+    video["store"] = at // 2
 
 
 def read_parts(path, ini, core_dir, clocks):
@@ -378,6 +420,7 @@ def read_parts(path, ini, core_dir, clocks):
             parts["constraints"][board] = ini_files(path, ini, "constraints", board, core_dir,
                                                     "constraint file")
     parts["effort"] = ini_choice(path, ini, "build", "effort", "normal", ("normal", "high"))
+    parts["goal"] = ini_choice(path, ini, "build", "goal", "speed", ("speed", "area"))
     parts["cost_table"] = None
     if "build" in ini and "cost_table" in ini["build"]:
         parts["cost_table"] = ini_number(path, ini, "build", "cost_table", int)
@@ -605,8 +648,20 @@ def plan_direct(video, ce_period):
     if abs(ce_period - round(ce_period)) > 1e-9 or round(ce_period) < 1:
         raise ToolError("[video] pixel_rate must divide the first clock by a whole "
                         "number: ce_pix pulses once every that many clocks")
-    return dict(direct=True, vga=video["vga"], hdmi=video["hdmi"], ce_period=round(ce_period),
+    return dict(timing="direct", direct=True, stored=False, vga=video["vga"], hdmi=video["hdmi"], ce_period=round(ce_period),
                 target_hz=video["pixel_rate"], vic=0)
+
+
+def plan_stored(video, ce_period):
+    """HDMI from whole frames: the mode is the same for every core timing."""
+    if abs(ce_period - round(ce_period)) > 1e-9 or round(ce_period) < 2:
+        raise ToolError("[video] pixel_rate must divide the first clock by a whole "
+                        "number of 2 or more: ce_pix pulses once every that many clocks")
+    mode = HDMI_MODES[STORE_MODE]
+    return dict(timing="stored", direct=False, stored=True, vga=video["vga"], hdmi=True,
+                ce_period=round(ce_period), target_hz=STORE_PIXEL_HZ, mode=STORE_MODE,
+                h=mode["h"], v=mode["v"], vic=mode["vic"], h_total=sum(mode["h"]),
+                v_total=sum(mode["v"]), store=video["store"])
 
 
 def plan_video(video, clk0_hz):
@@ -614,6 +669,8 @@ def plan_video(video, clk0_hz):
     ce_period = clk0_hz / video["pixel_rate"]
     if video["direct"]:
         return plan_direct(video, ce_period)
+    if video["stored"]:
+        return plan_stored(video, ce_period)
     if abs(ce_period - round(ce_period)) > 1e-9 or round(ce_period) < 2:
         raise ToolError("[video] pixel_rate must divide the first clock by a whole "
                         "number of 2 or more: ce_pix pulses once every that many "
@@ -623,7 +680,7 @@ def plan_video(video, clk0_hz):
     h, v = HDMI_MODES[mode]["h"], HDMI_MODES[mode]["v"]
     h_total, v_total = sum(h), sum(v)
     width, lines = video["h_visible"], video["v_visible"]
-    plan = dict(direct=False, mode=mode, h=h, v=v, h_total=h_total, v_total=v_total,
+    plan = dict(timing="adapted", direct=False, stored=False, mode=mode, h=h, v=v, h_total=h_total, v_total=v_total,
                 vic=HDMI_MODES[mode]["vic"], vga=video["vga"], hdmi=video["hdmi"],
                 ce_period=round(ce_period), frame_hz=frame_hz,
                 target_hz=h_total * v_total * frame_hz, width=width, lines=lines)
@@ -682,6 +739,21 @@ def plan_sram(board, hz):
     clocks = lambda t: math.ceil(t * 1e-9 * hz * (1 - MAX_ERROR))
     return dict(read=max(clocks(ns["read"]), 1 + clocks(ns["enable"])),
                 write=2 + clocks(ns["write"]))
+
+
+def check_store(name, hz, sram):
+    """The display must get its words when the core and the coder want the SRAM
+    all the time: four reads for each write of the core. Returns a line for the
+    report, with what is there for reads and writes in equal parts."""
+    got = 4 / ((4 * sram["read"] + sram["write"]) / hz)
+    need = STORE_LINE_WORDS * STORE_PIXEL_HZ / sum(HDMI_MODES[STORE_MODE]["h"])
+    if got < need:
+        raise ToolError(f"{name}: [video] timing = stored: the SRAM port at {hz / 1e6:g} MHz can give "
+                        f"the display {got / 1e6:.1f} million words a second, and it needs "
+                        f"{need / 1e6:.1f}. Give [sram] a faster clock")
+    both = 4 / ((2 * sram["read"] + 3 * sram["write"]) / hz)
+    return (f"  store      {both / 1e6:.1f} million accesses a second beside a core that always "
+            f"writes, {2 * STORE_FRAME_WORDS * 60 / 480 * 525 / 1e6:.1f} for the largest pictures")
 
 
 def solve_pll(board, requests):
@@ -1376,12 +1448,17 @@ end package;
 
 
 def vhdl_video_pkg(vp, src):
-    if vp["direct"]:
+    if vp["timing"] != "adapted":
         # shell_vga and the HDMI line buffers are not in the build, but the
         # synthesis tools read their files
-        vp = dict(vp, h=HDMI_MODES["480p"]["h"], v=HDMI_MODES["480p"]["v"], width=1, lines=1,
-                  x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0, wait_line=1,
-                  frame_line=0, vic=1)
+        vp = dict(dict(h=HDMI_MODES["480p"]["h"], v=HDMI_MODES["480p"]["v"]), **vp)
+        vp.update(width=1, lines=1, x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0,
+                  wait_line=1, frame_line=0, vic=vp["vic"] or 1)
+    if vp["stored"]:
+        title = """\
+-- HDMI 640 x 480 at 60 Hz, from whole frames in the SRAM. HDMI counters start
+-- at the first active pixel. This build uses nothing below HDMI_V_TOTAL."""
+    elif vp["direct"]:
         title = """\
 -- The outputs carry the core's own timing: this build uses nothing in this
 -- package."""
@@ -1430,8 +1507,8 @@ end package;
 def vhdl_hud_pkg(video, core, src):
     name = core["dir"].upper().ljust(8)
     bits = "".join(f"{ord(c):08b}" for c in reversed(name))
-    # with the core's own timing, the HUD finds its place itself
-    place = "" if video["direct"] else f"""\
+    # unless the core has one timing, the HUD finds its place itself
+    place = "" if video["timing"] != "adapted" else f"""\
    -- the HUD's top left pixel in the core's visible picture
    constant HUD_X0   : natural := {(video['h_visible'] - HUD_W) // 2};
    constant HUD_Y0   : natural := {(video['v_visible'] - HUD_H) // 2};
@@ -1458,11 +1535,24 @@ package shell_parts_pkg is
    -- true: both outputs carry the core's own timing. false: VGA has the scan
    -- doubler, and HDMI the line buffers and a CEA-861 mode
    constant VIDEO_DIRECT : boolean := {flag(vp["direct"])};
+   -- true: VGA carries the core's own timing, and HDMI shows whole frames from
+   -- the SRAM
+   constant FRAME_STORE : boolean := {flag(vp["stored"])};
    -- the SRAM port, on clk(SRAM_CLOCK)
    constant SRAM_PORT  : boolean := {flag(parts["sram"] is not None)};
    constant SRAM_CLOCK : natural := {parts["sram"] or 0};
    -- the core gets the SD card when the microcontroller has read its files
    constant SD_TO_CORE : boolean := {flag(parts["sd"])};
+end package;
+"""
+
+
+def vhdl_store_pkg(vp, src):
+    return f"""{HEADER.format(src=src)}
+package shell_store_pkg is
+   -- the frame store's first word in the SRAM. It has {STORE_BYTES // 2048} K words.
+   -- Without timing = stored nothing uses it.
+   constant STORE_BASE : natural := {vp.get("store", 0)};
 end package;
 """
 
@@ -1507,6 +1597,9 @@ ioctl_dout     in  std_logic_vector(7 downto 0)
 ioctl_wr       in  std_logic
 ioctl_wait     out std_logic
 """
+INDEX_PORTS = """
+pix_index      out std_logic_vector(7 downto 0)
+"""
 SRAM_PORTS = """
 sram_ready     in  std_logic
 sram_req       out std_logic
@@ -1536,17 +1629,17 @@ ps2_b_dat_low  out std_logic
 # use the SRAM and SD card ones then. The mouse's are 0, which pulls no pin:
 # without the mouse port the shell gives 1 on the inputs. Most follow one of
 # the part's inputs, so the synthesis tools have no unread input to report.
-IDLE_PORTS = dict(sram_req="sram_ready", sram_we="sram_done", sram_addr="(others => '0')",
+IDLE_PORTS = dict(pix_index="(others => '0')", sram_req="sram_ready", sram_we="sram_done", sram_addr="(others => '0')",
                   sram_be='"00"', sram_din="sram_dout", sd_cs_n="'1'", sd_sclk="sd_grant",
                   sd_mosi="sd_miso", ps2_b_clk_low="not ps2_b_clk_i",
                   ps2_b_dat_low="not ps2_b_dat_i")
 
 
-def vhdl_core_wrapper(inputs, parts, src):
+def vhdl_core_wrapper(video, inputs, parts, src):
     """shell_core: every port the shell has for a core. It passes on the ones
     that core_top has."""
     ports, maps, rest = [], [], []
-    for text, on in ((CORE_PORTS, True), (SRAM_PORTS, parts["sram"] is not None),
+    for text, on in ((CORE_PORTS, True), (INDEX_PORTS, video["index"]), (SRAM_PORTS, parts["sram"] is not None),
                      (SD_PORTS, parts["sd"]), (MOUSE_PORTS, inputs["mouse"])):
         for line in text.split("\n")[1:-1]:
             name, mode, kind = line.split(None, 2)
@@ -1578,11 +1671,13 @@ begin
 def build_settings(vp, inputs, core, parts):
     """build.txt, for the board build scripts: one key and value a line."""
     on = [name for name, flag in (("vga", vp["vga"]), ("hdmi", vp["hdmi"]),
-                                  ("direct", vp["direct"]),
+                                  ("direct", vp["direct"]), ("stored", vp["stored"]),
                                   ("sram", parts["sram"] is not None), ("sd", parts["sd"]),
                                   ("mouse", inputs["mouse"])) if flag]
     lines = [f"part {name}" for name in on]
     lines += [f"dir {core['dir']}", f"order {parts['order']}", f"effort {parts['effort']}"]
+    if parts["goal"] != "speed":
+        lines.append(f"goal {parts['goal']}")
     if parts["cost_table"]:
         lines.append(f"cost_table {parts['cost_table']}")
     return "".join(line + "\n" for line in lines)
@@ -1599,8 +1694,9 @@ def prepare(core_dir, overlays):
     (gen / "shell_audio_pkg.vhd").write_text(vhdl_audio_pkg(audio, src))
     (gen / "shell_input_pkg.vhd").write_text(vhdl_input_pkg(inputs, src))
     (gen / "shell_parts_pkg.vhd").write_text(vhdl_parts_pkg(vplan, parts, src))
-    (gen / "shell_core.vhd").write_text(vhdl_core_wrapper(inputs, parts, src))
+    (gen / "shell_core.vhd").write_text(vhdl_core_wrapper(video, inputs, parts, src))
     (gen / "shell_hud_pkg.vhd").write_text(vhdl_hud_pkg(video, core, src))
+    (gen / "shell_store_pkg.vhd").write_text(vhdl_store_pkg(vplan, src))
     (gen / "sources.txt").write_text("".join(f + "\n" for f in files))
     (gen / "data.txt").write_text("".join(f + "\n" for f in parts["data"]))
     (gen / "build.txt").write_text(build_settings(vplan, inputs, core, parts))
@@ -1612,6 +1708,9 @@ def prepare(core_dir, overlays):
     report = [f"video: the core's own timing, pixel clock {vplan['target_hz'] / 1e6:g} MHz, "
               + ("DVI" if vplan["hdmi"] else "no DVI")
               if vplan["direct"] else
+              f"video: HDMI {vplan['mode']} at 60 Hz from frames in the SRAM, bytes "
+              f"0x{2 * vplan['store']:x} to 0x{2 * vplan['store'] + STORE_BYTES - 1:x}"
+              if vplan["stored"] else
               f"video: core frame {vplan['frame_hz']:.6f} Hz, no HDMI"
               if not vplan["hdmi"] else
               f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "
@@ -1655,6 +1754,8 @@ def prepare(core_dir, overlays):
         if parts["sram"] is not None:
             hz = plan["outs"][plan["use"][parts["sram"]][1]][1]
             sram = plan_sram(board, hz)
+            if vplan["stored"]:
+                report.append(check_store(name, hz, sram))
             report.append(f"  sram       read {sram['read']} clocks, {sram['read'] / hz * 1e9:.1f} ns; "
                           f"write {sram['write']} clocks, {sram['write'] / hz * 1e9:.1f} ns")
         (gen / name).mkdir(exist_ok=True)

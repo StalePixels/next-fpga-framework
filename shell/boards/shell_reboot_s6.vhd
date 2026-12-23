@@ -72,6 +72,11 @@ architecture rtl of shell_reboot_s6 is
    signal icap_ce_n : std_logic := '1';
    signal icap_data : std_logic_vector(15 downto 0) := (others => '1');
 
+   -- the words stay in LUTs: with [build] goal = area XST takes a 9 Kbit block
+   -- RAM, and its start-up contents can be wrong on this FPGA
+   attribute rom_style : string;
+   attribute rom_style of icap_data : signal is "distributed";
+
 begin
 
    process (i_clk)

@@ -16,6 +16,10 @@
 -- doubler and no line buffer. The syncs keep the levels the core gives
 -- them. The HDMI pins then carry DVI (shell_dvi), which has no audio.
 --
+-- With FRAME_STORE set, VGA carries the core's own timing too, and HDMI shows
+-- whole frames from the SRAM at a rate of its own (shell_store). The store
+-- shares the SRAM port with the core (shell_sram_share).
+--
 -- The microcontroller (shell_mcu, on i_clk_shell) reads the Next's machine
 -- settings from the SD card on chip select 0 at start. The core gets them on
 -- its settings port: bit 0 scandoubler, bit 1 50_60hz, bit 2 hdmisound,
@@ -135,6 +139,7 @@ architecture rtl of shell_main is
    signal nmi_press      : std_logic;
    signal hsync, vsync   : std_logic;
    signal hblank, vblank : std_logic;
+   signal pix_index      : std_logic_vector(7 downto 0);
 
    constant SETTINGS_INIT : std_logic_vector(4 downto 0) := "00111";
    signal mcu_settings   : std_logic_vector(4 downto 0);
@@ -276,6 +281,7 @@ begin
       VSync  => vsync,
       HBlank => hblank,
       VBlank => vblank,
+      pix_index => pix_index,
       AUDIO_L => audio_l,
       AUDIO_R => audio_r,
       AUDIO_S => audio_s,
@@ -377,7 +383,7 @@ begin
    -- SRAM port
    ------------------------------------------------------------------
 
-   gen_sram : if SRAM_PORT generate
+   gen_sram : if SRAM_PORT and not FRAME_STORE generate
       sram : entity work.shell_sram
       generic map (BOARD => BOARD)
       port map (
@@ -669,7 +675,7 @@ begin
    -- VGA
    ------------------------------------------------------------------
 
-   gen_vga : if VGA_OUT and not VIDEO_DIRECT generate
+   gen_vga : if VGA_OUT and not (VIDEO_DIRECT or FRAME_STORE) generate
       vga : entity work.shell_vga
       port map (
          i_clk     => i_clk_core(0),
@@ -691,7 +697,7 @@ begin
    end generate;
 
    -- the core's own timing: its pixels and syncs, black while it blanks
-   gen_vga_direct : if VGA_OUT and VIDEO_DIRECT generate
+   gen_vga_direct : if VGA_OUT and (VIDEO_DIRECT or FRAME_STORE) generate
       process (i_clk_core(0))
       begin
          if rising_edge(i_clk_core(0)) then
@@ -725,7 +731,7 @@ begin
    -- HDMI and audio
    ------------------------------------------------------------------
 
-   gen_hdmi : if HDMI_OUT and not VIDEO_DIRECT generate
+   gen_hdmi : if HDMI_OUT and not (VIDEO_DIRECT or FRAME_STORE) generate
       signal hdmi_h     : natural range 0 to HDMI_H_TOTAL - 1;
       signal hdmi_v     : natural range 0 to HDMI_V_TOTAL - 1;
       signal hdmi_hs_0  : std_logic;
@@ -870,6 +876,221 @@ begin
          o_tmds_g    => o_tmds_g,
          o_tmds_b    => o_tmds_b
       );
+   end generate;
+
+   -- whole frames in the SRAM, which the core has a share of. The label ends as
+   -- the one of the port alone, for the constraint files.
+   store_gen_sram : if FRAME_STORE generate
+      signal rgb       : std_logic_vector(23 downto 0);
+      signal menu_req  : std_logic := '0';
+      signal hdmi_h    : natural range 0 to HDMI_H_TOTAL - 1;
+      signal hdmi_v    : natural range 0 to HDMI_V_TOTAL - 1;
+      signal hdmi_hs_0 : std_logic;
+      signal hdmi_vs_0 : std_logic;
+      signal hdmi_rgb  : std_logic_vector(23 downto 0);
+      signal hdmi_de   : std_logic;
+      signal hdmi_hs_1 : std_logic;
+      signal hdmi_vs_1 : std_logic;
+      signal st_req    : std_logic;
+      signal st_urgent : std_logic;
+      signal st_we     : std_logic;
+      signal st_addr   : std_logic_vector(20 downto 0);
+      signal st_din    : std_logic_vector(15 downto 0);
+      signal st_start  : std_logic;
+      signal st_read   : std_logic;
+      signal p_ready   : std_logic;
+      signal p_req     : std_logic;
+      signal p_we      : std_logic;
+      signal p_addr    : std_logic_vector(20 downto 0);
+      signal p_be      : std_logic_vector(1 downto 0);
+      signal p_din     : std_logic_vector(15 downto 0);
+      signal p_done    : std_logic;
+      signal p_dout    : std_logic_vector(15 downto 0);
+   begin
+      rgb <= r & g & b;
+
+      -- a register of its own, so this synchroniser does not share its input
+      -- with the core's
+      process (i_clk_shell)
+      begin
+         if rising_edge(i_clk_shell) then
+            menu_req <= mcu_control(0);
+         end if;
+      end process;
+
+      store : entity work.shell_store
+      port map (
+         i_clk      => i_clk_core(0),
+         i_ce_pix   => ce_pix,
+         i_index    => pix_index,
+         i_rgb      => rgb,
+         i_hblank   => hblank,
+         i_vblank   => vblank,
+         i_clk_ram  => i_clk_core(SRAM_CLOCK),
+         o_req      => st_req,
+         o_urgent   => st_urgent,
+         o_we       => st_we,
+         o_addr     => st_addr,
+         o_din      => st_din,
+         i_start    => st_start,
+         i_read     => st_read,
+         i_dout     => p_dout,
+         i_hud_open => menu_req,
+         i_mcu_clk  => i_clk_shell,
+         i_mcu_we   => hud_we,
+         i_mcu_addr => hud_addr,
+         i_mcu_data => hud_data,
+         i_clk_hdmi => i_clk_hdmi,
+         o_h        => hdmi_h,
+         o_v        => hdmi_v,
+         o_hs_0     => hdmi_hs_0,
+         o_vs_0     => hdmi_vs_0,
+         o_rgb_1    => hdmi_rgb,
+         o_de_1     => hdmi_de,
+         o_hs_1     => hdmi_hs_1,
+         o_vs_1     => hdmi_vs_1
+      );
+
+      share : entity work.shell_sram_share
+      port map (
+         i_clk        => i_clk_core(SRAM_CLOCK),
+         o_core_ready => sram_ready,
+         i_core_req   => sram_req,
+         i_core_we    => sram_we,
+         i_core_addr  => sram_addr,
+         i_core_be    => sram_be,
+         i_core_din   => sram_din,
+         o_core_done  => sram_done,
+         o_core_dout  => sram_dout,
+         i_req        => st_req,
+         i_urgent     => st_urgent,
+         i_we         => st_we,
+         i_addr       => st_addr,
+         i_din        => st_din,
+         o_start      => st_start,
+         o_read       => st_read,
+         i_ram_ready  => p_ready,
+         o_ram_req    => p_req,
+         o_ram_we     => p_we,
+         o_ram_addr   => p_addr,
+         o_ram_be     => p_be,
+         o_ram_din    => p_din,
+         i_ram_done   => p_done,
+         i_ram_dout   => p_dout
+      );
+
+      sram : entity work.shell_sram
+      generic map (BOARD => BOARD)
+      port map (
+         i_clk   => i_clk_core(SRAM_CLOCK),
+         o_ready => p_ready,
+         i_req   => p_req,
+         i_we    => p_we,
+         i_addr  => p_addr,
+         i_be    => p_be,
+         i_din   => p_din,
+         o_done  => p_done,
+         o_dout  => p_dout,
+         o_a     => ram_a,
+         o_d     => ram_d,
+         o_d_oe  => ram_d_oe,
+         i_d     => i_board.ram_data_i,
+         o_ce_n  => ram_ce_n,
+         o_lb_n  => ram_lb_n,
+         o_ub_n  => ram_ub_n,
+         o_oe_n  => ram_oe_n,
+         o_we_n  => ram_we_n
+      );
+
+      -- the same sound and coding as in gen_hdmi
+      gen_audio : if HDMI_AUDIO generate
+         signal sound_req    : std_logic := '1';
+         signal sound        : std_logic;
+         signal hdmi_l       : std_logic_vector(15 downto 0);
+         signal hdmi_r       : std_logic_vector(15 downto 0);
+         signal sample_valid : std_logic;
+         signal sample_l     : std_logic_vector(15 downto 0);
+         signal sample_r     : std_logic_vector(15 downto 0);
+         signal dac_l        : std_logic_vector(15 downto 0) := (others => '0');
+         signal dac_r        : std_logic_vector(15 downto 0) := (others => '0');
+      begin
+         process (i_clk_shell)
+         begin
+            if rising_edge(i_clk_shell) then
+               sound_req <= mcu_settings(2);
+            end if;
+         end process;
+
+         sound_sync : entity work.shell_sync
+         generic map (INIT => '1')
+         port map (i_clk => i_clk_hdmi, i_level => sound_req, o_level => sound);
+
+         hdmi_l <= sample_l when sound = '1' else (others => '0');
+         hdmi_r <= sample_r when sound = '1' else (others => '0');
+
+         hdmi_out : entity work.shell_hdmi_out
+         port map (
+            i_clk          => i_clk_hdmi,
+            i_h            => hdmi_h,
+            i_v            => hdmi_v,
+            i_hs_0         => hdmi_hs_0,
+            i_vs_0         => hdmi_vs_0,
+            i_rgb_1        => hdmi_rgb,
+            i_de_1         => hdmi_de,
+            i_hs_1         => hdmi_hs_1,
+            i_vs_1         => hdmi_vs_1,
+            i_sample_valid => sample_valid,
+            i_sample_l     => hdmi_l,
+            i_sample_r     => hdmi_r,
+            o_tmds_r       => o_tmds_r,
+            o_tmds_g       => o_tmds_g,
+            o_tmds_b       => o_tmds_b
+         );
+
+         audio : entity work.shell_audio
+         port map (
+            i_clk      => i_clk_core(0),
+            i_audio_l  => audio_l,
+            i_audio_r  => audio_r,
+            i_audio_s  => audio_s,
+            i_clk_hdmi => i_clk_hdmi,
+            o_valid    => sample_valid,
+            o_l        => sample_l,
+            o_r        => sample_r
+         );
+
+         process (i_clk_hdmi)
+         begin
+            if rising_edge(i_clk_hdmi) then
+               if sample_valid = '1' then
+                  dac_l <= sample_l;
+                  dac_r <= sample_r;
+               end if;
+            end if;
+         end process;
+
+         dac_left : entity work.shell_audio_dac
+         port map (i_clk => i_clk_hdmi, i_sample => dac_l, o_pin => pin_l);
+
+         dac_right : entity work.shell_audio_dac
+         port map (i_clk => i_clk_hdmi, i_sample => dac_r, o_pin => pin_r);
+      end generate;
+
+      gen_video : if not HDMI_AUDIO generate
+         hdmi_out : entity work.shell_hdmi_video_out
+         port map (
+            i_clk    => i_clk_hdmi,
+            i_h      => hdmi_h,
+            i_v      => hdmi_v,
+            i_rgb_1  => hdmi_rgb,
+            i_de_1   => hdmi_de,
+            i_hs_1   => hdmi_hs_1,
+            i_vs_1   => hdmi_vs_1,
+            o_tmds_r => o_tmds_r,
+            o_tmds_g => o_tmds_g,
+            o_tmds_b => o_tmds_b
+         );
+      end generate;
    end generate;
 
    gen_no_hdmi : if not HDMI_OUT generate

@@ -50,6 +50,12 @@ set shell_files [list \
    $shell_dir/common/shell_ioctl.vhd \
    $shell_dir/common/shell_sram.vhd \
    $shell_dir/common/shell_sd.vhd \
+   $shell_dir/common/shell_fifo.vhd \
+   $shell_dir/common/shell_sram_share.vhd \
+   $shell_dir/common/shell_store_code.vhd \
+   $shell_dir/common/shell_store_mem.vhd \
+   $shell_dir/common/shell_store_show.vhd \
+   $shell_dir/common/shell_store.vhd \
    $core_dir/build/gen/shell_core.vhd \
    $shell_dir/common/shell_main.vhd \
 ]
@@ -83,7 +89,7 @@ proc read_files {path} {
 # build.txt: "part <name>" for each part in this build, and one line for each
 # build setting
 set parts {}
-array set settings {cost_table ""}
+array set settings {cost_table "" goal speed}
 foreach line [read_lines $gen_dir/build.txt] {
    if {[lindex $line 0] eq "part"} {
       lappend parts [lindex $line 1]
@@ -96,14 +102,14 @@ proc has_part {name} {
    return [expr {[lsearch -exact $parts $name] >= 0}]
 }
 
-# with the core's own timing, the HUD that takes its place from the picture
-if {[has_part direct]} {
+# unless the core has one timing, the HUD that takes its place from the picture
+if {[has_part direct] || [has_part stored]} {
    regsub {shell_hud\.vhd} $shell_files {shell_hud_live.vhd} shell_files
 }
 
 set gen_files [list $gen_dir/core_build_pkg.vhd $gen_dir/shell_video_pkg.vhd \
    $gen_dir/shell_audio_pkg.vhd $gen_dir/shell_input_pkg.vhd $gen_dir/shell_hud_pkg.vhd \
-   $gen_dir/shell_parts_pkg.vhd $gen_dir/$board/shell_sram_pkg.vhd \
+   $gen_dir/shell_parts_pkg.vhd $gen_dir/shell_store_pkg.vhd $gen_dir/$board/shell_sram_pkg.vhd \
    $gen_dir/$board/shell_clocks.vhd]
 set core_files [read_files $gen_dir/sources.txt]
 set data_files [read_files $gen_dir/data.txt]
@@ -122,11 +128,13 @@ proc part_constraints {} {
 }
 set constraint_files [concat [part_constraints] [read_files $gen_dir/$board/constraints.txt]]
 
-# The bitstream's file name: "-direct" before .bit when the picture goes out
-# with the core's own timing, so that both kinds of build of a core can be in
-# one folder.
+# The bitstream's file name: "-direct" or "-stored" before .bit in a build with
+# that [video] timing, so that all kinds of build of a core can be in one
+# folder.
 proc bitstream_name {name} {
-   if {[has_part direct]} { return [file rootname $name]-direct.bit }
+   foreach kind {direct stored} {
+      if {[has_part $kind]} { return [file rootname $name]-$kind.bit }
+   }
    return $name
 }
 

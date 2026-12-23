@@ -43,6 +43,9 @@ if {$settings(effort) eq "high"} {
    project set "Place & Route Effort Level (Overall)" High
    project set "Extra Effort (Highest PAR level only)" "Continue on Impossible"
 }
+if {$settings(goal) eq "area"} {
+   project set "Optimization Goal" Area -process "Synthesize - XST"
+}
 if {$settings(cost_table) ne ""} {
    project set "Starting Placer Cost Table (1-100)" $settings(cost_table) -process "Map"
 }
