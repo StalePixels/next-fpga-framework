@@ -38,10 +38,6 @@
 
 #include "mcu.h"
 
-/* The menu has all the time it needs, and the RAM is small: compile for size.
- * The file and SD card code in main.c is not, because loading is slow. */
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
-
 /* SHELL_VERSION, the shell's version as a string, comes from VERSION
  * through firmware/build.py */
 
@@ -70,27 +66,56 @@
 #define MAX_GAMES 32
 #define TEXT_MAX  24u       /* longest name kept from shell.cfg */
 
-static const uint8_t stripe_tile[8] = { 0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f, 0x7f, 0xff };
 static const uint8_t stripe_attr[5] = {
     ATTR(RED, BLACK, 1), ATTR(YELLOW, RED, 1), ATTR(GREEN, YELLOW, 1),
     ATTR(CYAN, GREEN, 1), ATTR(BLACK, CYAN, 1)
 };
 
+#define PLAIN  ATTR(BLACK, WHITE, 1)
+#define CHOSEN ATTR(BLACK, CYAN, 1)
+
 #ifdef FILES
 #define LIST_TITLE "Files"
+#define DIP_TITLE  0
 #else
 #define LIST_TITLE "Games"
+#define DIP_TITLE  "DIP switches"
 #endif
+
+/* The screens. The first ones are lists, with a chosen row. S_TEXT is any
+ * other: select or back leaves it, to the screen behind it. */
+#ifdef FILES
+enum { S_MENU, S_LIST, LISTS, S_TEXT = LISTS };
+#else
+enum { S_MENU, S_LIST, S_DIPS, LISTS, S_TEXT = LISTS };
+#endif
+static uint32_t screen, behind;
+static uint32_t sel[LISTS], top[LISTS];   /* the chosen row, and the first on the screen */
 
 enum { ITEM_RESUME, ITEM_LIST, ITEM_DIPS, ITEM_SPEED, ITEM_RESET, ITEM_EXIT, ITEM_ABOUT };
 /* Resume names the button that does the same, at the right of the box */
-static const char *const item_text[7] = { "Resume           DRIVE", LIST_TITLE, "DIP switches", "Speed", "Reset core", "Exit to Next", "About" };
+static const char *const item_text[7] = {
+    "Resume           DRIVE", LIST_TITLE, DIP_TITLE,
+    "Speed           ", "Reset core", "Exit to Next", "About"
+};
 static uint8_t items[7], nitems, with_list;
 
 static uint8_t rates[2];            /* in Hz, 0 without the record */
 static uint8_t rate_row, rate_now;  /* the rate on the screen, and its row */
 
-#ifndef FILES
+static uint8_t name[TEXT_MAX], version[TEXT_MAX];
+static uint32_t name_len, version_len;
+
+#ifdef FILES
+static struct part part;
+static uint32_t rows;               /* in part, or 0 before it is read */
+static uint32_t folder_now;         /* the folder that part is of */
+static uint8_t before, after;       /* the folder has rows past part */
+#else
+static struct game games[MAX_GAMES];
+static uint32_t rows;               /* in games */
+static uint32_t folder_now;         /* the core's folder */
+
 /* the loaded game and its DIP switches */
 #define DIP_DEFAULTS 0
 #define DIP_SWITCH   1
@@ -98,213 +123,90 @@ static uint8_t rate_row, rate_now;  /* the rate on the screen, and its row */
 static struct game loaded;
 static uint32_t dip_bytes, switches;
 static uint8_t dip_cur[8], dip_edit[8];
-static const char *const dip_actions[3] = { "Save", "Exit", "Cancel" };
+static const char dip_actions[3][7] = { "Save", "Exit", "Cancel" };
 #endif
 
-static uint8_t name[TEXT_MAX], version[TEXT_MAX];
-static uint32_t name_len, version_len;
-static uint32_t box_y;              /* the box's title row */
-
-#ifdef FILES
-static struct part part;
-static uint32_t folder_now;         /* the folder that part is of */
-static uint32_t file_sel;           /* the chosen row, */
-static uint32_t file_top;           /* and the first on the screen, in part */
-static uint8_t before, after;       /* the folder has rows past part */
-#else
-static struct game games[MAX_GAMES];
-static int ngames;
-#endif
-
-static void wait_ms(uint32_t n)
+static void wait(uint32_t time)
 {
     uint32_t t = TIMER;
-    while (TIMER - t < MS(n))
+    while (TIMER - t < time)
         ;
 }
 
-static void put(uint32_t col, uint32_t row, uint8_t code, uint8_t attr)
+static uint32_t box_at;             /* the first cell of the box's title */
+static uint32_t at;                 /* the next cell to write, and its attribute */
+static uint8_t ink;
+
+static void put(uint8_t code)
 {
-    uint32_t i = row * 32 + col;
-    HUD_MAP[i] = code;
-    HUD_ATTR[i] = attr;
+    HUD_MAP[at] = code;
+    HUD_ATTR[at++] = ink;
 }
 
-static void text(uint32_t col, uint32_t row, const char *s, uint8_t attr)
+static void text(const char *s)
 {
-    for (; *s; s++)
-        put(col++, row, (uint8_t)*s, attr);
+    while (*s)
+        put((uint8_t)*s++);
 }
 
-static uint32_t codes(uint32_t col, uint32_t row, const uint8_t *s, uint32_t n,
-                      uint32_t max, uint8_t attr)
+static void codes(const uint8_t *s, uint32_t n, uint32_t max)
 {
     for (; n && max; n--, max--)
-        put(col++, row, *s++, attr);
-    return col;
+        put(*s++);
 }
 
-/* row r of the box (1 = the first under the title), filled with spaces */
-static uint32_t row_fill(uint32_t r, uint8_t attr)
+/* fills row r of the box with spaces (0 = the title) and goes to its text */
+static void line(uint32_t r, uint8_t attr)
 {
-    uint32_t c;
-    for (c = 0; c < BOX_W; c++)
-        put(BOX_X + c, box_y + r, ' ', attr);
-    return box_y + r;
+    ink = attr;
+    at = box_at + r * 32;
+    codes((const uint8_t *)"                        ", BOX_W, BOX_W);
+    at -= BOX_W - 1;
 }
 
-/* clears the HUD and draws an empty box with rows rows under its title,
- * with one more row below them */
-static void box(const char *t, uint32_t rows)
+/* clears the HUD and draws an empty box with n rows under its title, with
+ * one more row below them; then goes to the text of the first */
+static void box(const char *title, uint32_t n)
 {
     uint32_t i;
     for (i = 0; i < 768; i++)
         HUD_ATTR[i] = CLEAR;
-    box_y = (24 - (rows + 2)) / 2;
-    row_fill(0, ATTR(WHITE, BLACK, 1));
-    if (t)
-        text(BOX_X + 1, box_y, t, ATTR(WHITE, BLACK, 1));
+    box_at = (22 - n) / 2 * 32 + BOX_X;
+    line(0, ATTR(WHITE, BLACK, 1));
+    if (title)
+        text(title);
     else
-        codes(BOX_X + 1, box_y, name, name_len, 16, ATTR(WHITE, BLACK, 1));
-    for (i = 0; i < 5; i++)
-        put(BOX_X + 18 + i, box_y, STRIPE, stripe_attr[i]);
-    for (i = 1; i <= rows + 1; i++)
-        row_fill(i, ATTR(BLACK, WHITE, 1));
-}
-
-static uint8_t row_attr(int chosen)
-{
-    return chosen ? ATTR(BLACK, CYAN, 1) : ATTR(BLACK, WHITE, 1);
-}
-
-/* the rate that the core sends, at the right of the Speed row */
-static void draw_rate(uint32_t sel)
-{
-    static const uint8_t place[3] = { 100, 10, 1 };
-    uint8_t a = row_attr(rate_row == sel), c;
-    uint32_t y = box_y + 1 + rate_row, v, i;
-    rate_now = RATE & 1u;
-    v = rates[rate_now];
-    text(BOX_X + 17, y, "    Hz", a);
-    for (i = 0; i < 3; i++) {
-        for (c = '0'; v >= place[i]; v -= place[i])
-            c++;
-        if (rates[rate_now] >= place[i])
-            put(BOX_X + 17 + i, y, c, a);
+        codes(name, name_len, 16);
+    at = box_at + 18;
+    for (i = 0; i < 5; i++) {
+        ink = stripe_attr[i];
+        put(STRIPE);
     }
+    for (i = n + 1; i; i--)
+        line(i, PLAIN);
 }
 
-static void draw_menu(uint32_t sel)
-{
-    uint32_t i;
-    box(0, nitems);
-    for (i = 0; i < nitems; i++) {
-        text(BOX_X + 1, row_fill(1 + i, row_attr(i == sel)), item_text[items[i]], row_attr(i == sel));
-        if (items[i] == ITEM_SPEED) {
-            rate_row = (uint8_t)i;
-            draw_rate(sel);
-        }
-    }
-}
-
-static void draw_about(void)
-{
-    const uint8_t a = ATTR(BLACK, WHITE, 1);
-    uint32_t c;
-    box("About", 3);
-    text(BOX_X + 1, box_y + 1, "FPGA Framework " SHELL_VERSION, a);
-    c = codes(BOX_X + 1, box_y + 2, name, name_len, 16, a);
-    codes(c + 1, box_y + 2, version, version_len, BOX_X + BOX_W - 2 - c, a);
-    text(BOX_X + 1, box_y + 3, "Issue ", a);
-    put(BOX_X + 7, box_y + 3, (uint8_t)('0' + BOARD), a);
-}
-
-#ifndef FILES
-static void draw_games(uint32_t sel, uint32_t top)
-{
-    uint32_t i, rows = ngames < (int)LIST_ROWS ? (uint32_t)ngames : LIST_ROWS;
-    box(LIST_TITLE, rows ? rows : 1);
-    if (!ngames)
-        text(BOX_X + 1, box_y + 1, "Empty", ATTR(BLACK, WHITE, 1));
-    for (i = 0; i < rows; i++) {
-        const struct game *g = &games[top + i];
-        uint8_t a = row_attr(top + i == sel);
-        codes(BOX_X + 1, row_fill(1 + i, a), g->name, g->name_len, BOX_W - 2, a);
-    }
-}
-#endif
-
+/* a screen with one line of text */
 static void message(const char *title, const char *t)
 {
     box(title, 1);
-    text(BOX_X + 1, box_y + 1, t, ATTR(BLACK, WHITE, 1));
+    text(t);
+    screen = S_TEXT;
 }
 
 #ifdef FILES
 /* row i of part, in the order they show */
 static const struct row *part_row(uint32_t i)
 {
-    return &part.row[part.order[part.up ? part.n - 1 - i : i]];
-}
-
-/* draws the page of part that has the chosen row */
-static void draw_files(void)
-{
-    uint32_t i, c, rows;
-    while (file_sel < file_top)
-        file_top -= LIST_ROWS;
-    while (file_sel >= file_top + LIST_ROWS)
-        file_top += LIST_ROWS;
-    rows = part.n - file_top < LIST_ROWS ? part.n - file_top : LIST_ROWS;
-    box(LIST_TITLE, rows ? rows : 1);
-    if (!rows)
-        text(BOX_X + 1, box_y + 1, "Empty", ATTR(BLACK, WHITE, 1));
-    for (i = 0; i < rows; i++) {
-        const struct row *r = part_row(file_top + i);
-        uint8_t a = row_attr(file_top + i == file_sel);
-        uint32_t y = row_fill(1 + i, a);
-        c = codes(BOX_X + 1, y, r->name, r->len, r->kind == ROW_FOLDER ? BOX_W - 3 : BOX_W - 2, a);
-        if (r->kind == ROW_FOLDER)
-            put(c, y, '/', a);
-    }
-}
-
-enum { PART_FIRST, PART_NEXT, PART_PREVIOUS };
-
-/* Reads the folder's first part, or the one after or before the chosen row,
- * which is then the last or first of its part, and draws a page of it. A part
- * starts a whole number of parts from the folder's first row, so the one
- * before is always full. Returns 0 on a read error: folder_now then stays,
- * and its first part is read again the next time. */
-static int show_part(uint32_t folder, uint32_t which)
-{
-    struct row edge;
-    int ok;
-    if (which)
-        edge = *part_row(file_sel);
-    message(LIST_TITLE, "Reading");
-    part.up = which == PART_PREVIOUS;
-    ok = folder_part(folder, which ? &edge : 0, &part);
-    file_top = 0;
-    file_sel = part.up && part.n ? part.n - 1u : 0;
-    before = part.up ? part.more : which == PART_NEXT;
-    after = part.up || part.more;
-    if (!ok) {
-        part.n = 0;
-        message(LIST_TITLE, "Read error");
-        return 0;
-    }
-    folder_now = folder;
-    draw_files();
-    return 1;
+    return &part.row[part.order[part.up ? rows - 1 - i : i]];
 }
 #else
-/* DIP switch records: the i-th switch record's data */
+/* DIP switch records: the i-th switch record's data, or 0 */
 static const uint8_t *switch_rec(uint32_t i)
 {
     const uint8_t *p = dip_raw;
     uint32_t r;
-    for (r = 0; r < dip_records; r++, p += 1 + p[0])
+    for (r = dip_records; r; r--, p += 1 + p[0])
         if (p[1] == DIP_SWITCH && i-- == 0)
             return p + 1;
     return 0;
@@ -319,184 +221,375 @@ static const uint8_t *choice(const uint8_t *rec, uint32_t k)
     return c;
 }
 
-static uint32_t field(const uint8_t *b, uint32_t first, uint32_t n)
-{
-    uint32_t v = 0, i;
-    for (i = 0; i < n; i++)
-        v |= (uint32_t)(b[(first + i) >> 3] >> ((first + i) & 7) & 1) << i;
-    return v;
-}
-
-static void set_field(uint8_t *b, uint32_t first, uint32_t n, uint32_t v)
-{
-    uint32_t i;
-    for (i = 0; i < n; i++) {
-        uint8_t m = (uint8_t)(1u << ((first + i) & 7));
-        if (v >> i & 1)
-            b[(first + i) >> 3] |= m;
-        else
-            b[(first + i) >> 3] &= (uint8_t)~m;
-    }
-}
-
 /* the choice the switch's bits hold now, or its choice count for none */
 static uint32_t current(const uint8_t *rec)
 {
-    uint32_t k, v = field(dip_edit, rec[1], rec[2]);
+    uint32_t k, v = 0, i;
+    for (i = rec[1] + rec[2]; i-- > rec[1];)
+        v = v << 1 | (dip_edit[i >> 3] >> (i & 7) & 1);
     for (k = 0; k < rec[3]; k++)
         if (choice(rec, k)[0] == v)
             break;
     return k;
 }
+#endif
 
+/* the rows of the present list */
+static uint32_t count(void)
+{
+    if (screen == S_MENU)
+        return nitems;
+#ifndef FILES
+    if (screen == S_DIPS)
+        return switches + 3;
+#endif
+    return rows;
+}
+
+/* draws row i of the present list */
+static void draw_row(uint32_t i)
+{
+    line(1 + i - top[screen], i == sel[screen] ? CHOSEN : PLAIN);
+    if (screen == S_MENU) {
+        text(item_text[items[i]]);
+        if (items[i] == ITEM_SPEED) {
+            uint32_t v, place;
+            rate_row = (uint8_t)i;
+            rate_now = RATE & 1u;
+            v = rates[rate_now];
+            for (place = 100; place; place = place == 100 ? 10 : place == 10) {
+                uint8_t c = ' ';
+                if (rates[rate_now] >= place)
+                    for (c = '0'; v >= place; v -= place)
+                        c++;
+                put(c);
+            }
+            text(" Hz");
+        }
+    } else if (screen == S_LIST) {
+#ifdef FILES
+        const struct row *r = part_row(i);
+        codes(r->name, r->len, r->kind == ROW_FOLDER ? BOX_W - 3 : BOX_W - 2);
+        if (r->kind == ROW_FOLDER)
+            put('/');
+#else
+        codes(games[i].name, games[i].name_len, BOX_W - 2);
+    } else if (i < switches) {
+        const uint8_t *rec = switch_rec(i), *c;
+        uint32_t k = current(rec);
+        codes(rec + 5, rec[4], 11);
+        at = (at & ~31u) + BOX_X + 13;
+        c = choice(rec, k);
+        if (k < rec[3])
+            codes(c + 2, c[1], 10);
+        else
+            put('?');
+    } else {
+        text(dip_actions[i - switches]);
+#endif
+    }
+}
+
+/* draws the present list, from row top on */
+static void draw(void)
+{
+    static const char *const titles[LISTS] = {
+        0, LIST_TITLE,
+#ifndef FILES
+        DIP_TITLE
+#endif
+    };
+    uint32_t t = top[screen], n = count() - t, i;
+    if (n > LIST_ROWS)
+        n = LIST_ROWS;
+    box(titles[screen], n ? n : 1);
+    if (!n)
+        text("Empty");
+    for (i = 0; i < n; i++)
+        draw_row(t + i);
+}
+
+/* Chooses row s of the present list. When it is not on the screen, the rows
+ * there change: by a page in Files, by a row elsewhere. */
+static void choose(uint32_t s)
+{
+    uint32_t old = sel[screen], *t = &top[screen];
+    sel[screen] = s;
+    if (s - *t < LIST_ROWS) {
+        draw_row(old);
+        draw_row(s);
+        return;
+    }
+#ifdef FILES
+    *t = s < *t ? *t - LIST_ROWS : *t + LIST_ROWS;
+#else
+    *t = s < *t ? s : s - LIST_ROWS + 1;
+#endif
+    draw();
+}
+
+/* goes to a list, at its chosen row or at its first */
+static void show(uint32_t s)
+{
+    screen = s;
+    draw();
+}
+
+static void show_first(uint32_t s)
+{
+    sel[s] = top[s] = 0;
+    show(s);
+}
+
+static void draw_about(void)
+{
+    box("About", 3);
+    screen = S_TEXT;
+    text("FPGA Framework " SHELL_VERSION);
+    line(2, PLAIN);
+    codes(name, name_len, 16);
+    at++;
+    codes(version, version_len, BOX_X + BOX_W - 1 - (at & 31));
+    line(3, PLAIN);
+    text("Issue ");
+    put((uint8_t)('0' + BOARD));
+}
+
+#ifdef FILES
+enum { PART_FIRST, PART_NEXT, PART_PREVIOUS };
+
+/* Reads the folder's first part, or the one after or before the chosen row,
+ * which is then the last or first of its part, and draws a page of it. A part
+ * starts a whole number of parts from the folder's first row, so the one
+ * before is always full. After a read error folder_now stays, and its first
+ * part is read again the next time. */
+static void show_part(uint32_t folder, uint32_t which)
+{
+    struct row edge;
+    uint32_t s;
+    int ok;
+    if (which)
+        edge = *part_row(sel[S_LIST]);
+    message(LIST_TITLE, "Reading");
+    behind = S_MENU;
+    part.up = which == PART_PREVIOUS;
+    ok = folder_part(folder, which ? &edge : 0, &part);
+    before = part.up ? part.more : which == PART_NEXT;
+    after = part.up || part.more;
+    rows = 0;
+    if (!ok) {
+        message(LIST_TITLE, "Read error");
+        return;
+    }
+    folder_now = folder;
+    rows = part.n;
+    s = part.up && rows ? rows - 1 : 0;
+    sel[S_LIST] = s;
+    top[S_LIST] = s < LIST_ROWS ? 0 : s - (LIST_ROWS - 1);
+    show(S_LIST);
+}
+#else
 static void dip_send(void)
 {
     uint32_t i;
     DL_CTRL = DIP_INDEX << 8;
     DL_CTRL = DIP_INDEX << 8 | 1u;
     DL_ADDR = 0u - 1u;
-    for (i = 0; i < dip_bytes; i++) {
+    for (i = 0; i <= dip_bytes; i++) {
         while (DL_DATA & 1u)
             ;
-        DL_DATA = dip_cur[i];
+        if (i < dip_bytes)
+            DL_DATA = dip_cur[i];
     }
-    while (DL_DATA & 1u)
-        ;
     DL_CTRL = DIP_INDEX << 8;
 }
 
 /* after a load: the DIP switches from the settings file or the defaults */
-static void dip_setup(uint32_t folder)
+static void dip_setup(void)
 {
     const uint8_t *p = dip_raw;
-    uint32_t r, i;
-    dip_bytes = switches = 0;
-    for (r = 0; r < dip_records; r++, p += 1 + p[0]) {
+    uint32_t r;
+    dip_bytes = 0;
+    for (r = dip_records; r; r--, p += 1 + p[0]) {
         if (p[1] == DIP_DEFAULTS && p[2] <= 8) {
             dip_bytes = p[2];
-            for (i = 0; i < dip_bytes; i++)
-                dip_cur[i] = p[3 + i];
+            memcpy(dip_cur, p + 3, dip_bytes);
         } else if (p[1] == DIP_SWITCH) {
             switches++;
         }
     }
     if (!dip_bytes)
         return;
-    dip_read(folder, &loaded, dip_cur, dip_bytes);
+    dip_read(folder_now, &loaded, dip_cur, dip_bytes);
     dip_send();
 }
 
-static void draw_dips(uint32_t sel, uint32_t top)
+/* a key on the DIP switch screen: changes a switch, or does Save, Exit or
+ * Cancel */
+static void dip_key(uint32_t pressed)
 {
-    uint32_t i, rows = switches + 3 < LIST_ROWS ? switches + 3 : LIST_ROWS;
-    box("DIP switches", rows);
-    for (i = 0; i < rows; i++) {
-        uint32_t r = top + i;
-        uint8_t a = row_attr(r == sel);
-        uint32_t y = row_fill(1 + i, a);
-        if (r < switches) {
-            const uint8_t *rec = switch_rec(r);
-            uint32_t k = current(rec);
-            codes(BOX_X + 1, y, rec + 5, rec[4], 11, a);
-            if (k < rec[3])
-                codes(BOX_X + 13, y, choice(rec, k) + 2, choice(rec, k)[1], 10, a);
-            else
-                text(BOX_X + 13, y, "?", a);
-        } else {
-            text(BOX_X + 1, y, dip_actions[r - switches], a);
+    uint32_t act = sel[S_DIPS] - switches, i;
+    const uint8_t *rec = switch_rec(sel[S_DIPS]);
+    if (sel[S_DIPS] < switches) {
+        uint32_t k = current(rec), n = rec[3], v;
+        if (pressed & IN_LEFT)
+            k = k == 0 || k >= n ? n - 1 : k - 1;
+        else
+            k = k + 1 >= n ? 0 : k + 1;
+        v = choice(rec, k)[0];
+        for (i = rec[1]; i < rec[1] + rec[2]; i++, v >>= 1) {
+            uint8_t *b = &dip_edit[i >> 3], m = (uint8_t)(1u << (i & 7));
+            *b = (uint8_t)((*b & ~m) | (v & 1 ? m : 0));
         }
+        draw_row(sel[S_DIPS]);
+    } else if (pressed & IN_SELECT) {
+        if (act < 2) {
+            memcpy(dip_cur, dip_edit, 8);
+            dip_send();
+        }
+        if (act == 0) {
+            message(DIP_TITLE, "Saving");
+            behind = S_MENU;
+            if (!dip_write(folder_now, &loaded, dip_cur, dip_bytes)) {
+                message(DIP_TITLE, "Save error");
+                return;
+            }
+        }
+        show(S_MENU);
     }
 }
 #endif
 
 static void build_items(void)
 {
+    uint32_t i;
     nitems = 0;
-    items[nitems++] = ITEM_RESUME;
-    if (with_list)
-        items[nitems++] = ITEM_LIST;
-#ifndef FILES
-    if (switches)
-        items[nitems++] = ITEM_DIPS;
+    for (i = 0; i < 7; i++) {
+        if ((i == ITEM_LIST && !with_list) || (i == ITEM_SPEED && !rates[0]))
+            continue;
+#ifdef FILES
+        if (i == ITEM_DIPS)
+#else
+        if (i == ITEM_DIPS && !switches)
 #endif
-    if (rates[0])
-        items[nitems++] = ITEM_SPEED;
-    items[nitems++] = ITEM_RESET;
-    items[nitems++] = ITEM_EXIT;
-    items[nitems++] = ITEM_ABOUT;
-}
-
-static void load_font(void)
-{
-    uint32_t t, r;
-    for (t = 0; t < 32; t++)
-        for (r = 0; r < 8; r++)
-            HUD_TILES[t * 8 + r] = t == STRIPE ? stripe_tile[r] : 0;
-    for (t = 0; t < 96; t++)
-        for (r = 0; r < 8; r++)
-            HUD_TILES[(t + 32) * 8 + r] = font[t][r];
+            continue;
+        items[nitems++] = (uint8_t)i;
+    }
 }
 
 static uint32_t copy(uint8_t *dst, const uint8_t *src, uint32_t n)
 {
-    uint32_t i;
     if (n > TEXT_MAX)
         n = TEXT_MAX;
-    for (i = 0; i < n; i++)
-        dst[i] = src[i];
+    memcpy(dst, src, n);
     return n;
 }
 
-static void read_cfg(const uint8_t *cfg, uint32_t len)
+void hud_cfg(const uint8_t *cfg, uint32_t len, uint32_t folder)
 {
-    uint32_t i = 5;
+    uint32_t i = 5, n;
+    folder_now = folder;
     name[0] = version[0] = '?';
     name_len = version_len = 1;
-    if (len >= 5 && cfg[0] == 'S' && cfg[1] == 'P' && cfg[2] == 'S' && cfg[3] == 'H') {
-        while (i + 2 <= len && cfg[i] != 0 && i + 2 + cfg[i + 1] <= len) {
-            if (cfg[i] == CFG_CORE_NAME)
-                name_len = copy(name, cfg + i + 2, cfg[i + 1]);
-            else if (cfg[i] == CFG_CORE_VERSION)
-                version_len = copy(version, cfg + i + 2, cfg[i + 1]);
-            else if (cfg[i] == CFG_RATES && cfg[i + 1] == 2)
-                copy(rates, cfg + i + 2, 2);
+    if (len < 5 || cfg[0] != 'S' || cfg[1] != 'P' || cfg[2] != 'S' || cfg[3] != 'H')
+        return;
+    for (; i + 2 <= len && cfg[i] != 0 && i + 2 + cfg[i + 1] <= len; i += n) {
+        const uint8_t *d = cfg + i + 2;
+        n = cfg[i + 1];
+        if (cfg[i] == CFG_CORE_NAME)
+            name_len = copy(name, d, n);
+        else if (cfg[i] == CFG_CORE_VERSION)
+            version_len = copy(version, d, n);
+        else if (cfg[i] == CFG_RATES && n == 2)
+            copy(rates, d, 2);
 #ifdef FILES
-            else if (cfg[i] == CFG_FILES && cfg[i + 1] == 3)
-                with_list = !(CONTROL & CTL_SD) && copy(file_ext, cfg + i + 2, 3);
+        else if (cfg[i] == CFG_FILES && n == 3)
+            with_list = !(CONTROL & CTL_SD) && copy(file_ext, d, 3);
 #else
-            else if (cfg[i] == CFG_GAMES)
-                with_list = !(CONTROL & CTL_SD);
+        else if (cfg[i] == CFG_GAMES)
+            with_list = !(CONTROL & CTL_SD);
 #endif
-            i += 2 + cfg[i + 1];
-        }
+        n += 2;
     }
-    build_items();
 }
 
-enum { S_MENU, S_ABOUT, S_LIST, S_MESSAGE, S_DIPS };
+static uint32_t open, hold;         /* the menu is open; the core stays in reset */
 
-void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
+/* loads the chosen file or game */
+static void load_chosen(void)
 {
-    static const char *const errors[4] = { "", "Read error", "Bad file", "CRC error" };
-    uint32_t last = 0, held = 0, in, stable, pressed;
-    uint32_t open = 0, hold = 0, screen = S_MENU, sel = 0;
-#ifdef FILES
-    const struct row *row;
-#else
-    uint32_t gsel = 0, gtop = 0, dsel = 0, dtop = 0, i;
-#endif
+    static const char errors[4][11] = { "", "Read error", "Bad file", "CRC error" };
     int result;
-
-    read_cfg(cfg, len);
+    message(LIST_TITLE, "Loading");
+    behind = S_LIST;
+    CONTROL = CTL_OPEN | CTL_RESET;
+    RATE = 0;
 #ifdef FILES
-    folder_now = folder;
+    result = file_load(part_row(sel[S_LIST])->cluster, part_row(sel[S_LIST])->size);
+#else
+    switches = 0;
+    result = ncr_load(&games[sel[S_LIST]]);
+    if (result == LOAD_OK) {
+        loaded = games[sel[S_LIST]];
+        dip_setup();
+    }
+    build_items();
 #endif
-    load_font();
+    open = hold = result != LOAD_OK;
+    if (hold)
+        message(LIST_TITLE, errors[result]);
+}
+
+/* select, left or right in the menu */
+static void menu_key(uint32_t pressed)
+{
+    uint32_t item = items[sel[S_MENU]];
+    if (item == ITEM_SPEED) {
+        RATE = RATE & 1u ? 1u : 2u;     /* the other one */
+        return;
+    }
+    if (!(pressed & IN_SELECT))
+        return;
+    behind = S_MENU;
+    if (item == ITEM_RESUME) {
+        open = 0;
+    } else if (item == ITEM_LIST) {
+#ifdef FILES
+        if (rows)
+            show(S_LIST);
+        else
+            show_part(folder_now, PART_FIRST);
+#else
+        message(LIST_TITLE, "Reading");
+        rows = (uint32_t)ncr_list(folder_now, games, MAX_GAMES);
+        show_first(S_LIST);
+    } else if (item == ITEM_DIPS) {
+        memcpy(dip_edit, dip_cur, 8);
+        show_first(S_DIPS);
+#endif
+    } else if (item == ITEM_RESET) {
+        open = hold = 0;
+        CONTROL = CTL_RESET;
+        wait(MS(20));
+    } else if (item == ITEM_EXIT) {
+        CONTROL = CTL_REBOOT;
+        for (;;)
+            ;
+    } else {
+        draw_about();
+    }
+}
+
+void hud_run(void)
+{
+    uint32_t last = 0, held = 0, in, stable, pressed, s;
+
+    build_items();
     for (;;) {
         CONTROL = (open ? CTL_OPEN : 0) | (hold ? CTL_RESET : 0);
 
         /* an input counts when it reads the same twice, 10 ms apart */
-        wait_ms(10);
+        wait(MS(10));
         in = INPUT;
         stable = in & last;
         pressed = stable & ~held;
@@ -505,193 +598,57 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
 
         if (pressed & IN_DRIVE) {
             open = !open;
-            screen = S_MENU;
-            sel = 0;
             if (open)
-                draw_menu(sel);
+                show_first(S_MENU);
             continue;
         }
-        if (open && screen == S_MENU && rates[0] && (RATE & 1u) != rate_now)
-            draw_rate(sel);
-        if (!open || !pressed)
+        if (!open)
+            continue;
+        if (screen == S_MENU && rates[0] && (RATE & 1u) != rate_now)
+            draw_row(rate_row);
+        if (!pressed)
             continue;
 
-        switch (screen) {
-        case S_MENU:
-            if (pressed & IN_BACK) {
+        if (screen == S_TEXT) {
+            if (pressed & (IN_SELECT | IN_BACK))
+                show(behind);
+            continue;
+        }
+        s = sel[screen];
+        if (pressed & IN_BACK) {
+            if (screen == S_MENU)
                 open = 0;
-            } else if (pressed & IN_UP && sel > 0) {
-                draw_menu(--sel);
-            } else if (pressed & IN_DOWN && sel + 1 < nitems) {
-                draw_menu(++sel);
-            } else if (items[sel] == ITEM_SPEED) {
-                RATE = RATE & 1u ? 1u : 2u;       /* the other one */
-            } else if (pressed & IN_SELECT) {
-                switch (items[sel]) {
-                case ITEM_RESUME:
-                    open = 0;
-                    break;
+            else
+                show(S_MENU);
+        } else if (pressed & IN_UP) {
+            if (s)
+                choose(s - 1);
 #ifdef FILES
-                case ITEM_LIST:
-                    screen = S_LIST;
-                    if (part.n)
-                        draw_files();
-                    else if (!show_part(folder_now, PART_FIRST))
-                        screen = S_ABOUT;     /* select or back: the menu */
-                    break;
-#else
-                case ITEM_LIST:
-                    message(LIST_TITLE, "Reading");
-                    ngames = ncr_list(folder, games, MAX_GAMES);
-                    gsel = gtop = 0;
-                    screen = S_LIST;
-                    draw_games(gsel, gtop);
-                    break;
-                case ITEM_DIPS:
-                    for (i = 0; i < dip_bytes; i++)
-                        dip_edit[i] = dip_cur[i];
-                    dsel = dtop = 0;
-                    screen = S_DIPS;
-                    draw_dips(dsel, dtop);
-                    break;
+            else if (screen == S_LIST && before)
+                show_part(folder_now, PART_PREVIOUS);
 #endif
-                case ITEM_RESET:
-                    open = hold = 0;
-                    CONTROL = CTL_RESET;
-                    wait_ms(20);
-                    break;
-                case ITEM_EXIT:
-                    CONTROL = CTL_REBOOT;
-                    for (;;)
-                        ;
-                default:
-                    screen = S_ABOUT;
-                    draw_about();
-                }
-            }
-            break;
-        case S_ABOUT:
-            if (pressed & (IN_SELECT | IN_BACK)) {
-                screen = S_MENU;
-                draw_menu(sel);
-            }
-            break;
+        } else if (pressed & IN_DOWN) {
+            if (s + 1 < count())
+                choose(s + 1);
 #ifdef FILES
-        case S_LIST:
-            result = 1;
-            if (pressed & IN_BACK) {
-                screen = S_MENU;
-                draw_menu(sel);
-            } else if (pressed & IN_UP && file_sel > 0) {
-                file_sel--;
-                draw_files();
-            } else if (pressed & IN_UP && before) {
-                result = show_part(folder_now, PART_PREVIOUS);
-            } else if (pressed & IN_DOWN && file_sel + 1 < part.n) {
-                file_sel++;
-                draw_files();
-            } else if (pressed & IN_DOWN && after) {
-                result = show_part(folder_now, PART_NEXT);
-            } else if (pressed & IN_SELECT && part.n) {
-                row = part_row(file_sel);
-                if (row->kind != ROW_FILE) {
-                    result = show_part(row->kind == ROW_PARENT ? parent : row->cluster, PART_FIRST);
-                } else {
-                    message(LIST_TITLE, "Loading");
-                    CONTROL = CTL_OPEN | CTL_RESET;
-                    RATE = 0;
-                    result = file_load(row->cluster, row->size);
-                    if (result == LOAD_OK) {
-                        open = hold = 0;
-                    } else {
-                        hold = 1;
-                        screen = S_MESSAGE;
-                        message(LIST_TITLE, errors[result]);
-                    }
-                    break;
-                }
-            }
-            if (!result)
-                screen = S_ABOUT;             /* select or back: the menu */
-            break;
-#else
-        case S_LIST:
-            if (pressed & IN_BACK) {
-                screen = S_MENU;
-                draw_menu(sel);
-            } else if (pressed & IN_UP && gsel > 0) {
-                if (--gsel < gtop)
-                    gtop = gsel;
-                draw_games(gsel, gtop);
-            } else if (pressed & IN_DOWN && (int)gsel + 1 < ngames) {
-                if (++gsel >= gtop + LIST_ROWS)
-                    gtop = gsel - LIST_ROWS + 1;
-                draw_games(gsel, gtop);
-            } else if (pressed & IN_SELECT && ngames) {
-                message(LIST_TITLE, "Loading");
-                CONTROL = CTL_OPEN | CTL_RESET;
-                RATE = 0;
-                switches = 0;
-                result = ncr_load(&games[gsel]);
-                if (result == LOAD_OK) {
-                    loaded = games[gsel];
-                    dip_setup(folder);
-                    open = hold = 0;
-                } else {
-                    hold = 1;
-                    screen = S_MESSAGE;
-                    message(LIST_TITLE, errors[result]);
-                }
-                build_items();
-            }
-            break;
-        case S_DIPS:
-            if (pressed & IN_UP && dsel > 0) {
-                if (--dsel < dtop)
-                    dtop = dsel;
-            } else if (pressed & IN_DOWN && dsel + 1 < switches + 3) {
-                if (++dsel >= dtop + LIST_ROWS)
-                    dtop = dsel - LIST_ROWS + 1;
-            } else if (dsel < switches && pressed & (IN_LEFT | IN_RIGHT | IN_SELECT)) {
-                const uint8_t *rec = switch_rec(dsel);
-                uint32_t k = current(rec), n = rec[3];
-                k = pressed & IN_LEFT ? (k == 0 || k >= n ? n - 1 : k - 1) : (k + 1 >= n ? 0 : k + 1);
-                set_field(dip_edit, rec[1], rec[2], choice(rec, k)[0]);
-            } else if (pressed & (IN_SELECT | IN_BACK)) {
-                uint32_t act = pressed & IN_BACK ? 2 : dsel - switches;
-                screen = S_MENU;
-                if (act < 2) {
-                    for (i = 0; i < dip_bytes; i++)
-                        dip_cur[i] = dip_edit[i];
-                    dip_send();
-                }
-                if (act == 0) {
-                    message("DIP switches", "Saving");
-                    if (!dip_write(folder, &loaded, dip_cur, dip_bytes)) {
-                        screen = S_ABOUT;     /* select or back: the menu */
-                        message("DIP switches", "Save error");
-                        break;
-                    }
-                }
-                draw_menu(sel);
-                break;
-            } else {
-                break;
-            }
-            draw_dips(dsel, dtop);
-            break;
+            else if (screen == S_LIST && after)
+                show_part(folder_now, PART_NEXT);
 #endif
-        default:
-            if (pressed & (IN_SELECT | IN_BACK)) {
-                screen = S_LIST;
+        } else if (screen == S_MENU) {
+            menu_key(pressed);
+#ifndef FILES
+        } else if (screen == S_DIPS) {
+            dip_key(pressed);
+#endif
+        } else if (pressed & IN_SELECT && rows) {
 #ifdef FILES
-                draw_files();
-#else
-                draw_games(gsel, gtop);
-#endif
+            const struct row *r = part_row(s);
+            if (r->kind != ROW_FILE) {
+                show_part(r->kind == ROW_PARENT ? parent : r->cluster, PART_FIRST);
+                continue;
             }
+#endif
+            load_chosen();
         }
     }
 }
-
-#pragma clang attribute pop

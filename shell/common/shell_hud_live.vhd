@@ -21,6 +21,8 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
+use work.shell_hud_font_pkg.all;
+
 entity shell_hud is
    port (
       i_clk      : in  std_logic;
@@ -45,8 +47,7 @@ end entity;
 
 architecture rtl of shell_hud is
 
-   type mem_t is array (0 to 4095) of std_logic_vector(7 downto 0);
-   signal mem   : mem_t := (others => (others => '0'));
+   signal mem   : hud_mem_t := HUD_FONT;
    signal raddr : unsigned(11 downto 0) := (others => '0');
    signal rdata : std_logic_vector(7 downto 0) := (others => '0');
 

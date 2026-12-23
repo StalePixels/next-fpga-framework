@@ -16,10 +16,6 @@
 
 #include "mcu.h"
 
-/* The RAM is small: this is for code that runs once, or where the card does
- * most of the waiting. */
-#define SMALL __attribute__((minsize))
-
 #define S_SCANDOUBLER 0x01u
 #define S_60HZ        0x02u
 #define S_HDMISOUND   0x04u
@@ -38,8 +34,7 @@ uint32_t __mulsi3(uint32_t a, uint32_t b)
     return r;
 }
 
-/* the compiler calls these for structure copies and clears */
-void *memcpy(void *dst, const void *src, unsigned n);
+/* the compiler calls this too, for structure copies */
 void *memcpy(void *dst, const void *src, unsigned n)
 {
     uint8_t *d = dst;
@@ -49,36 +44,64 @@ void *memcpy(void *dst, const void *src, unsigned n)
     return dst;
 }
 
-void *memset(void *dst, int c, unsigned n);
-void *memset(void *dst, int c, unsigned n)
-{
-    uint8_t *d = dst;
-    while (n--)
-        *d++ = (uint8_t)c;
-    return dst;
-}
-
-uint8_t buf[512];
-static uint8_t hc;                 /* card takes block addresses */
-static uint32_t fat_lba, data_lba, spc;
+ALIGNED uint8_t buf[512];
+static uint8_t hc;                    /* card takes block addresses */
+static uint8_t spc;                   /* sectors in a cluster */
+static uint32_t fat_lba, data_lba;
 static uint32_t clusters;             /* the volume's size */
 #ifdef FILES
 static uint32_t root;                 /* the root folder */
 static uint32_t buf_lba;              /* the sector that buf holds, or 0 */
 #else
-static uint32_t fat_size, fat_count, fsinfo_lba;
+static uint32_t fat_size, fsinfo_lba;
+static uint8_t fat_count;
 #endif
 
-static uint32_t le16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
-static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
+/* a number at an even place, or at a multiple of 4, in a buffer that is
+ * aligned */
+#define U16(p) (*(half *)(p))
+#define U32(p) (*(word *)(p))
+typedef uint16_t half __attribute__((may_alias));
+typedef uint32_t word __attribute__((may_alias));
 
-static uint8_t spi(uint8_t b)
+/* a number at any place */
+static uint32_t le16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
+
+static uint8_t spi(uint32_t b)
 {
     uint32_t v;
     SPI_DATA = b;
     while ((v = SPI_DATA) & 0x100u)
         ;
     return (uint8_t)v;
+}
+
+/* receives n bytes and returns the last */
+static uint8_t receive(int n)
+{
+    uint8_t b;
+    do
+        b = spi(0xff);
+    while (--n);
+    return b;
+}
+
+/* The same for one byte, with no wait, when the clock is fast: a byte takes 16
+ * clocks then, and the next instruction reads it after 32 or more. */
+static inline uint8_t receive_fast(void)
+{
+    SPI_DATA = 0xff;
+    return (uint8_t)SPI_DATA;
+}
+
+/* receives bytes until one is v; returns 0 when none is in time */
+static int wait_for(uint8_t v, uint32_t time)
+{
+    uint32_t t = TIMER;
+    while (receive_fast() != v)
+        if (TIMER - t > time)
+            return 0;
+    return 1;
 }
 
 static void deselect(void)
@@ -89,7 +112,7 @@ static void deselect(void)
 
 #define STOP 12                       /* ends a read of many blocks */
 
-static uint8_t cmd(uint8_t n, uint32_t arg, uint8_t crc)
+static uint8_t cmd(uint32_t n, uint32_t arg, uint32_t crc)
 {
     uint8_t r;
     int i;
@@ -99,14 +122,12 @@ static uint8_t cmd(uint8_t n, uint32_t arg, uint8_t crc)
         spi(0xff);
     }
     spi(0x40 | n);
-    spi(arg >> 24);
-    spi(arg >> 16);
-    spi(arg >> 8);
-    spi(arg);
+    for (i = 24; i >= 0; i -= 8)
+        spi(arg >> i);
     spi(crc);
     if (n == STOP)
         spi(0xff);                    /* what was on its way */
-    for (i = 0; i < 10; i++) {
+    for (i = 10; i; i--) {
         r = spi(0xff);
         if (!(r & 0x80))
             break;
@@ -114,40 +135,40 @@ static uint8_t cmd(uint8_t n, uint32_t arg, uint8_t crc)
     return r;
 }
 
-SMALL static int sd_init(void)
+/* a command for the block at lba; returns 0 when the card takes it */
+static uint8_t block_cmd(uint32_t n, uint32_t lba)
 {
-    uint32_t t;
-    uint8_t r, v2 = 0;
+    return cmd(n, hc ? lba : lba << 9, 0x01);
+}
+
+static int sd_init(void)
+{
+    uint32_t t, v2 = 0;
     int i;
 
     SPI_CTRL = 0;
-    for (i = 0; i < 10; i++)
-        spi(0xff);
-    for (i = 0; cmd(0, 0, 0x95) != 0x01; i++)
-        if (i == 10)
+    receive(10);
+    for (i = 11; cmd(0, 0, 0x95) != 0x01;)
+        if (!--i)
             return 0;
     if (cmd(8, 0x1aa, 0x87) == 0x01) {
-        spi(0xff);
-        spi(0xff);
-        if ((spi(0xff) & 0x0f) != 0x01 || spi(0xff) != 0xaa)
+        if ((receive(3) & 0x0f) != 0x01 || spi(0xff) != 0xaa)
             return 0;
-        v2 = 1;
+        v2 = 0x40000000u;
     }
     t = TIMER;
-    do {
+    for (;;) {
         cmd(55, 0, 0x01);
-        r = cmd(41, v2 ? 0x40000000u : 0, 0x01);
+        if (cmd(41, v2, 0x01) == 0)
+            break;
         if (TIMER - t > MS(1000))
             return 0;
-    } while (r != 0);
-    hc = 0;
+    }
     if (v2) {
         if (cmd(58, 0, 0x01) != 0)
             return 0;
-        hc = (spi(0xff) & 0x40) != 0;
-        spi(0xff);
-        spi(0xff);
-        spi(0xff);
+        hc = spi(0xff) & 0x40;
+        receive(3);
     }
     if (!hc && cmd(16, 512, 0x01) != 0)
         return 0;
@@ -156,39 +177,15 @@ SMALL static int sd_init(void)
     return 1;
 }
 
-/* waits for a block of data from the card */
-static int block_start(void)
-{
-    uint32_t t = TIMER;
-    while (spi(0xff) != 0xfe)
-        if (TIMER - t > MS(200))
-            return 0;
-    return 1;
-}
-
-#ifdef FILES
-/* A folder's sectors take most of the time that a scan takes. So there is no
- * wait for each byte: with the fast clock one takes 16 clocks, and the next
- * instruction reads it after 32 or more. */
 static int read_into(uint8_t *p, uint32_t lba)
 {
     uint8_t *end = p + 512;
-    int ok = cmd(17, hc ? lba : lba << 9, 0x01) == 0 && block_start();
-    while (ok && p != end) {
-#define BYTE(i) SPI_DATA = 0xff; p[i] = (uint8_t)SPI_DATA
-        BYTE(0);
-        BYTE(1);
-        BYTE(2);
-        BYTE(3);
-        BYTE(4);
-        BYTE(5);
-        BYTE(6);
-        BYTE(7);
-        p += 8;
-    }
+    int ok = block_cmd(17, lba) == 0 && wait_for(0xfe, MS(200));
     if (ok) {
-        spi(0xff);
-        spi(0xff);
+        do
+            *p++ = receive_fast();
+        while (p != end);
+        receive(2);
     }
     deselect();
     return ok;
@@ -196,91 +193,68 @@ static int read_into(uint8_t *p, uint32_t lba)
 
 static int read_sector(uint32_t lba)
 {
+#ifdef FILES
+    if (lba && lba == buf_lba)
+        return 1;
     buf_lba = 0;
     if (!read_into(buf, lba))
         return 0;
     buf_lba = lba;
     return 1;
-}
 #else
-static int read_sector(uint32_t lba)
-{
-    int i;
-    if (cmd(17, hc ? lba : lba << 9, 0x01) != 0 || !block_start())
-        goto fail;
-    for (i = 0; i < 512; i++)
-        buf[i] = spi(0xff);
-    spi(0xff);
-    spi(0xff);
-    deselect();
-    return 1;
-fail:
-    deselect();
-    return 0;
+    return read_into(buf, lba);
+#endif
 }
 
+#ifndef FILES
 static int write_sector(uint32_t lba)
 {
-    uint32_t t;
-    int i;
-    if (cmd(24, hc ? lba : lba << 9, 0x01) != 0)
-        goto fail;
-    spi(0xff);
-    spi(0xfe);
-    for (i = 0; i < 512; i++)
-        spi(buf[i]);
-    spi(0xff);
-    spi(0xff);
-    if ((spi(0xff) & 0x1f) != 0x05)
-        goto fail;
-    t = TIMER;
-    while (spi(0xff) == 0)                /* busy while the card writes */
-        if (TIMER - t > MS(500))
-            goto fail;
+    int i, ok = 0;
+    if (block_cmd(24, lba) == 0) {
+        spi(0xff);
+        spi(0xfe);
+        for (i = 0; i < 512; i++)
+            spi(buf[i]);
+        ok = (receive(3) & 0x1f) == 0x05 && wait_for(0xff, MS(500));   /* busy while it writes */
+    }
     deselect();
-    return 1;
-fail:
-    deselect();
-    return 0;
+    return ok;
 }
 #endif
 
-SMALL static int is_fat32(void)
+static int is_fat32(void)
 {
-    static const char id[] = "FAT32   ";
-    int i;
-    for (i = 0; i < 8; i++)
-        if (buf[82 + i] != id[i])
-            return 0;
-    return le16(buf + 510) == 0xaa55 && le16(buf + 11) == 512;
+    return U16(buf + 82) == 0x4146 && U32(buf + 84) == 0x20323354u && U16(buf + 88) == 0x2020 &&   /* FAT32 */
+           U16(buf + 510) == 0xaa55 && le16(buf + 11) == 512;
 }
 
-SMALL static int fat_init(void)
+static uint32_t fat_init(void)
 {
-    uint32_t part = 0;
+    uint32_t part = 0, i, size;
     if (!read_sector(0))
         return 0;
     if (!is_fat32()) {
-        if (le16(buf + 510) != 0xaa55)
+        if (U16(buf + 510) != 0xaa55)
             return 0;
-        part = le32(buf + 0x1c6);
+        part = U16(buf + 0x1c6) | (uint32_t)U16(buf + 0x1c8) << 16;
         if (!read_sector(part) || !is_fat32())
             return 0;
     }
     spc = buf[13];
-    fat_lba = part + le16(buf + 14);
-    data_lba = fat_lba + buf[16] * le32(buf + 36);
-    clusters = le32(buf + 32) - (data_lba - part);
-    for (uint32_t s = spc; s > 1; s >>= 1)
+    size = U32(buf + 36);
+    fat_lba = part + U16(buf + 14);
+    data_lba = fat_lba + buf[16] * size;
+    clusters = U32(buf + 32) - (data_lba - part);
+    for (i = spc; i > 1; i >>= 1)
         clusters >>= 1;
 #ifdef FILES
-    root = le32(buf + 44);
+    root = U32(buf + 44);
 #else
     fat_count = buf[16];
-    fat_size = le32(buf + 36);
-    fsinfo_lba = part + le16(buf + 48);
+    fat_size = size;
+    fsinfo_lba = part + U16(buf + 48);
 #endif
-    return le32(buf + 44);
+    return U32(buf + 44);
 }
 
 static uint32_t cluster_lba(uint32_t c) { return data_lba + (c - 2) * spc; }
@@ -305,15 +279,18 @@ static void chain_start(uint32_t c)
 
 static int valid(uint32_t c) { return c - 2 < clusters; }
 
+/* the FAT's entry for cluster c, in buf; or 0 on a read error */
+static word *fat_entry(uint32_t c)
+{
+    return read_sector(fat_lba + (c >> 7)) ? &U32(buf + ((c & 127) << 2)) : 0;
+}
+
 static uint32_t chain_next(uint32_t c)
 {
-    uint32_t lba = fat_lba + (c >> 7);
-#ifdef FILES
-    if (buf_lba != lba)               /* else buf holds it already */
-#endif
-    if (!read_sector(lba))
+    word *e = fat_entry(c);
+    if (!e)
         return CHAIN_ERROR;
-    c = le32(buf + ((c & 127) << 2)) & 0x0fffffffu;
+    c = *e & 0x0fffffffu;
     if (c >= 0x0ffffff8u)
         return CHAIN_END;
     if (!valid(c) || c == chain_mark)
@@ -325,133 +302,82 @@ static uint32_t chain_next(uint32_t c)
     return c;
 }
 
-/* A walk through a folder's sectors. It ends in any case: at a loop, and
- * after the 65536 entries that a FAT32 folder can have. */
+/* A walk through a folder's entries. It ends in any case: at a loop, and
+ * after the 65536 entries that a FAT32 folder can have. The sectors go to
+ * walk_buf in turn, KEEP of them. */
 #define FOLDER_SECTORS 4096
-static uint32_t walk_cluster, walk_sector, walk_left;
+#ifdef FILES
+#define KEEP 4u                       /* for long names, 64 entries */
+ALIGNED static uint8_t walk_buf[KEEP * 512];
+#else
+#define KEEP 1u
+#define walk_buf buf
+#endif
+static uint32_t walk_cluster;
+static uint32_t walk_n;               /* entries up to now */
+static uint32_t walk_lba;             /* the present entry's sector, or a CHAIN_ value */
+
+static uint8_t *entry_at(uint32_t n) { return walk_buf + ((n & (KEEP * 16 - 1)) << 5); }
 
 static void walk_start(uint32_t dir)
 {
     walk_cluster = dir;
-    walk_sector = 0;
-    walk_left = FOLDER_SECTORS;
+    walk_n = 0;
     chain_start(dir);
 }
 
-/* the folder's next sector, CHAIN_END after the last, or CHAIN_ERROR */
-static uint32_t walk_next(void)
+/* the folder's next entry; 0 after the last or on a read error */
+static uint8_t *walk_next(void)
 {
-    if (walk_sector == spc) {
-        walk_cluster = chain_next(walk_cluster);
-        walk_sector = 0;
-    }
-    if (walk_cluster == CHAIN_ERROR)
-        return CHAIN_ERROR;
-    if (!valid(walk_cluster) || !walk_left--)
-        return CHAIN_END;
-    return cluster_lba(walk_cluster) + walk_sector++;
-}
-
-/* Calls fn for each entry of a directory whose short name matches pat
- * ('?' matches any character), until fn returns nonzero. */
-typedef int (*entry_fn)(const uint8_t *d, void *ctx);
-
-/* where the entry dir_scan last passed to its fn is */
-static uint32_t scan_lba, scan_off;
-
-SMALL static void dir_scan(uint32_t dir, const char *pat, entry_fn fn, void *ctx)
-{
-    uint32_t e;
-    int i;
-    walk_start(dir);
-    while ((scan_lba = walk_next()) != CHAIN_END) {
-        if (scan_lba == CHAIN_ERROR || !read_sector(scan_lba))
-            return;
-        for (e = 0; e < 512; e += 32) {
-            const uint8_t *d = buf + e;
-            if (pat == 0 && (d[0] == 0 || d[0] == 0xe5)) {
-                scan_off = e;         /* a free entry */
-                fn(d, ctx);
-                return;
-            }
-            if (d[0] == 0)
-                return;
-            if (pat == 0 || d[0] == 0xe5 || d[11] == 0x0f)
-                continue;
-            for (i = 0; i < 11 && (pat[i] == '?' || d[i] == (uint8_t)pat[i]); i++)
-                ;
-            scan_off = e;
-            if (i == 11 && fn(d, ctx))
-                return;
+    uint8_t *d = entry_at(walk_n);
+    uint32_t s = walk_n >> 4;
+    if (!(walk_n & 15)) {
+        s &= spc - 1u;
+        if (!s && walk_n)
+            walk_cluster = chain_next(walk_cluster);
+        walk_lba = walk_cluster;
+        if (!valid(walk_cluster) || walk_n == FOLDER_SECTORS * 16)
+            return 0;
+        walk_lba = cluster_lba(walk_cluster) + s;
+        if (!read_into(d, walk_lba)) {
+            walk_lba = CHAIN_ERROR;
+            return 0;
         }
     }
+    walk_n++;
+    return d;
 }
 
-static uint32_t entry_cluster(const uint8_t *d) { return le16(d + 26) | le16(d + 20) << 16; }
+static uint32_t entry_cluster(const uint8_t *d) { return U16(d + 26) | (uint32_t)U16(d + 20) << 16; }
 
-struct found { uint32_t cluster, size, hit, lba, off; };
-
-static int found_fn(const uint8_t *d, void *ctx)
+/* The walk's next entry with a short name that matches pat ('?' matches any
+ * character), or 0. No pat finds a free entry. */
+static uint8_t *find_next(const char *pat)
 {
-    struct found *f = ctx;
-    f->cluster = entry_cluster(d);
-    f->size = le32(d + 28);
-    f->hit = 1;
-    f->lba = scan_lba;
-    f->off = scan_off;
-    return 1;
-}
-
-/* Finds a short name in a directory. Returns its first cluster, or 0;
- * *size gets its length. */
-SMALL static uint32_t find(uint32_t dir, const char *name, uint32_t *size)
-{
-    struct found f = { 0, 0, 0, 0, 0 };
-    dir_scan(dir, name, found_fn, &f);
-    *size = f.size;
-    return f.cluster;
-}
-
-#ifndef FILES
-/* game files */
-
-struct list { struct game *g; int n, max; };
-
-static int list_fn(const uint8_t *d, void *ctx)
-{
-    struct list *l = ctx;
-    if (d[11] & 0x18)                 /* a directory or the volume label */
-        return 0;
+    uint8_t *d;
     int i;
-    for (i = 0; i < l->n; i++)
-        if (l->g[i].cluster == entry_cluster(d))
-            return 0;                 /* read twice, in a chain with a loop */
-    l->g[l->n].cluster = entry_cluster(d);
-    l->g[l->n].size = le32(d + 28);
-    for (i = 0; i < 8; i++)
-        l->g[l->n].sfn[i] = d[i];
-    return ++l->n == l->max;
+    while ((d = walk_next()) != 0) {
+        if (d[0] == 0 || d[0] == 0xe5) {
+            if (!pat)
+                return d;
+            if (d[0] == 0)
+                return 0;
+            continue;
+        }
+        if (!pat || d[11] == 0x0f)
+            continue;
+        for (i = 0; pat[i] == '?' || d[i] == (uint8_t)pat[i]; i++)
+            if (i == 10)
+                return d;
+    }
+    return 0;
 }
 
-int ncr_list(uint32_t dir, struct game *g, int max)
+static uint8_t *find(uint32_t dir, const char *pat)
 {
-    struct list l = { g, 0, max };
-    int i, j, n = 0;
-    dir_scan(dir, "????????NCR", list_fn, &l);
-    /* keep the files whose first sector is a game file header */
-    for (i = 0; i < l.n; i++) {
-        if (g[i].cluster < 2 || g[i].size < 12 || !read_sector(cluster_lba(g[i].cluster)) ||
-            buf[0] != 'S' || buf[1] != 'P' || buf[2] != 'N' || buf[3] != 'C')
-            continue;
-        g[n] = g[i];
-        g[n].name_len = buf[5] < GAME_NAME ? buf[5] : GAME_NAME;
-        for (j = 0; j < g[n].name_len; j++)
-            g[n].name[j] = buf[8 + j];
-        n++;
-    }
-    return n;
+    walk_start(dir);
+    return find_next(pat);
 }
-#endif
 
 /* Loads a file through the download port. A game file is contiguous: one
  * read of many blocks takes its sectors in order from its first cluster. The
@@ -459,7 +385,22 @@ int ncr_list(uint32_t dir, struct game *g, int max)
  * a game file's header. */
 
 static uint32_t block_left;           /* bytes of the card's block still to come */
-static uint32_t block_crc;            /* bytes of its own CRC after them */
+static uint32_t block_crc;            /* bytes of its own CRC before the next */
+
+/* starts a read of many blocks */
+static int read_start(uint32_t lba)
+{
+    block_left = block_crc = 0;
+    return block_cmd(18, lba) == 0;
+}
+
+/* ends it; returns 0 when the card does not answer */
+static int read_stop(void)
+{
+    int ok = !(cmd(STOP, 0, 0x01) & 0x80);
+    wait_for(0xff, MS(500));          /* busy while the card stops */
+    return ok;
+}
 
 /* the next n bytes of the file, into the CRC and an open download */
 static int take(uint32_t n)
@@ -467,12 +408,14 @@ static int take(uint32_t n)
     uint32_t part, t;
     while (n) {
         if (!block_left) {
-            for (; block_crc; block_crc--)
-                spi(0xff);
-            if (!block_start())
+            if (block_crc) {
+                receive_fast();
+                receive_fast();
+            }
+            if (!wait_for(0xfe, MS(200)))
                 return 0;
             block_left = 512;
-            block_crc = 2;
+            block_crc = 1;
         }
         part = n < block_left ? n : block_left;
         SPI_RUN = part;
@@ -487,13 +430,51 @@ static int take(uint32_t n)
 }
 
 #ifndef FILES
+/* game files */
+
+int ncr_list(uint32_t dir, struct game *g, int max)
+{
+    int i, j, n = 0, all = 0;
+    uint8_t *d;
+    walk_start(dir);
+    while (all < max && (d = find_next("????????NCR")) != 0) {
+        if (d[11] & 0x18)             /* a directory or the volume label */
+            continue;
+        g[all].cluster = entry_cluster(d);
+        g[all].size = U32(d + 28);
+        for (j = 0; j < 8; j++)
+            g[all].dip[j] = (char)d[j];
+        for (j = 0; g[j].cluster != g[all].cluster; j++)
+            ;
+        if (j == all)                 /* else read twice, in a chain with a loop */
+            all++;
+    }
+    /* keep the files whose first sector is a game file header */
+    for (i = 0; i < all; i++) {
+        if (!valid(g[i].cluster) || g[i].size < 12 || !read_sector(cluster_lba(g[i].cluster)) ||
+            U32(buf) != 0x434e5053u)  /* SPNC */
+            continue;
+        g[n] = g[i];
+        g[n].name_len = buf[5] < GAME_NAME ? buf[5] : GAME_NAME;
+        for (j = 0; j < GAME_NAME; j++)
+            g[n].name[j] = buf[8 + j];
+        g[n].dip[8] = 'D';
+        g[n].dip[9] = 'I';
+        g[n].dip[10] = 'P';
+        n++;
+    }
+    return n;
+}
+
+static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
+
 uint8_t dip_raw[NCR_HEADER];
 uint32_t dip_records;
 
 static int load(uint32_t size)
 {
     const uint8_t *rec;
-    uint32_t i, r, head, dips, total;
+    uint32_t i, r, head, total;
 
     /* the header, a byte at a time, for the program as well as the CRC */
     for (i = 0; i < NCR_HEADER; i++) {
@@ -502,14 +483,13 @@ static int load(uint32_t size)
         buf[i] = (uint8_t)SPI_DATA;
     }
     rec = buf + 8 + buf[5];
-    head = 8 + buf[5] + 12u * buf[6];
-    dips = head;
-    for (r = 0; r < buf[7] && head < NCR_HEADER; r++)
+    i = head = 8 + buf[5] + 12u * buf[6];
+    for (r = buf[7]; r && head < NCR_HEADER; r--)
         head += 1 + buf[head];
     if (buf[4] != 1 || head > NCR_HEADER)
         return LOAD_BAD_FILE;
-    for (i = dips; i < head; i++)
-        dip_raw[i - dips] = buf[i];
+    for (r = 0; i < head; i++)
+        dip_raw[r++] = buf[i];
     dip_records = buf[7];
     total = NCR_HEADER + 4;
     for (r = 0; r < buf[6]; r++)
@@ -517,7 +497,7 @@ static int load(uint32_t size)
     if (total != size)
         return LOAD_BAD_FILE;
 
-    for (r = 0; r < buf[6]; r++, rec += 12) {
+    for (r = buf[6]; r; r--, rec += 12) {
         uint32_t index = (uint32_t)rec[0] << 8;
         DL_CTRL = index;
         DL_CTRL = index | 1u;
@@ -533,18 +513,13 @@ static int load(uint32_t size)
 
 int ncr_load(const struct game *g)
 {
-    uint32_t lba = cluster_lba(g->cluster), t;
     int result = LOAD_READ_ERROR;
 
-    if (cmd(18, hc ? lba : lba << 9, 0x01) == 0) {
-        block_left = block_crc = 0;
+    if (read_start(cluster_lba(g->cluster))) {
         result = load(g->size);
         /* no answer: what looked like a bad file was a card that is gone */
-        if (cmd(STOP, 0, 0x01) & 0x80 && result != LOAD_OK)
+        if (!read_stop() && result != LOAD_OK)
             result = LOAD_READ_ERROR;
-        t = TIMER;
-        while (spi(0xff) != 0xff && TIMER - t < MS(500))
-            ;                         /* busy while the card stops */
     }
     /* After an error the download is still on. It ends only when the card has
      * stopped: a run that waits for the core goes on at its end. */
@@ -556,36 +531,19 @@ int ncr_load(const struct game *g)
 /* DIP switch settings files: <the game file's short name>.DIP in the core's
  * folder, holding the DIP switch bytes */
 
-static void settings_name(const struct game *g, char *name)
-{
-    int i;
-    for (i = 0; i < 8; i++)
-        name[i] = (char)g->sfn[i];
-    name[8] = 'D';
-    name[9] = 'I';
-    name[10] = 'P';
-    name[11] = 0;
-}
-
 int dip_read(uint32_t folder, const struct game *g, uint8_t *bytes, uint32_t n)
 {
-    char name[12];
-    uint32_t c, size, i;
-    settings_name(g, name);
-    c = find(folder, name, &size);
-    if (c < 2 || size != n || !read_sector(cluster_lba(c)))
+    const uint8_t *d = find(folder, g->dip);
+    if (!d || !valid(entry_cluster(d)) || U32(d + 28) != n || !read_sector(cluster_lba(entry_cluster(d))))
         return 0;
-    for (i = 0; i < n; i++)
-        bytes[i] = buf[i];
+    memcpy(bytes, buf, n);
     return 1;
 }
 
-static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
-static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
-
-static int fsinfo_valid(void)
+/* FSInfo, in buf; 0 when it is not valid */
+static int read_fsinfo(void)
 {
-    return le32(buf) == 0x41615252u && le32(buf + 484) == 0x61417272u;
+    return read_sector(fsinfo_lba) && U32(buf) == 0x41615252u && U32(buf + 484) == 0x61417272u;
 }
 
 /* takes the first free cluster from the FSInfo hint on, and marks it as a
@@ -595,23 +553,22 @@ static int fsinfo_valid(void)
  * last cluster, which are not taken. */
 static uint32_t fat_alloc(void)
 {
-    uint32_t c = 2, last = clusters + 2, f, sec;
-    if (read_sector(fsinfo_lba) && fsinfo_valid() && le32(buf + 492) >= 2 && le32(buf + 492) < last)
-        c = le32(buf + 492);
-    for (sec = 0xffffffffu; c < last; c++) {
-        if (c >> 7 != sec) {
-            sec = c >> 7;
-            if (!read_sector(fat_lba + sec))
-                return 0;
-        }
-        if ((le32(buf + ((c & 127) << 2)) & 0x0fffffffu) == 0) {
-            put32(buf + ((c & 127) << 2), 0x0fffffffu);
-            for (f = 0; f < fat_count; f++)
-                if (!write_sector(fat_lba + f * fat_size + sec))
+    uint32_t c = 2, lba, f;
+    word *e;
+    if (read_fsinfo() && valid(U32(buf + 492)))
+        c = U32(buf + 492);
+    for (e = 0; valid(c); c++, e++) {
+        if ((!e || !(c & 127)) && !(e = fat_entry(c)))
+            return 0;
+        if ((*e & 0x0fffffffu) == 0) {
+            *e = 0x0fffffffu;
+            lba = fat_lba + (c >> 7);
+            for (f = fat_count; f; f--, lba += fat_size)
+                if (!write_sector(lba))
                     return 0;
-            if (read_sector(fsinfo_lba) && fsinfo_valid()) {
-                put32(buf + 488, 0xffffffffu);
-                put32(buf + 492, c + 1);
+            if (read_fsinfo()) {
+                U32(buf + 488) = 0xffffffffu;
+                U32(buf + 492) = c + 1;
                 if (!write_sector(fsinfo_lba))
                     return 0;
             }
@@ -623,38 +580,26 @@ static uint32_t fat_alloc(void)
 
 int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint32_t n)
 {
-    char name[12];
-    struct found f = { 0, 0, 0, 0, 0 };
-    uint32_t c, i, lba, off;
-    settings_name(g, name);
-    dir_scan(folder, name, found_fn, &f);
-    if (!f.hit) {
-        /* no such file: a free directory entry for it */
-        dir_scan(folder, 0, found_fn, &f);
-        if (!f.hit)
-            return 0;
-        f.cluster = 0;
-    }
-    lba = f.lba;
-    off = f.off;
-    c = f.cluster;
+    uint8_t *d = find(folder, g->dip);
+    uint32_t c = 0, i, lba;
+    if (d)
+        c = entry_cluster(d);
+    else if (!(d = find(folder, 0)))  /* no such file: a free entry for it */
+        return 0;
+    lba = walk_lba;
     if (!valid(c) && (c = fat_alloc()) == 0)
         return 0;
     for (i = 0; i < 512; i++)
         buf[i] = i < n ? bytes[i] : 0;
     if (!write_sector(cluster_lba(c)) || !read_sector(lba))
         return 0;
-    for (i = 0; i < 11; i++)
-        buf[off + i] = (uint8_t)name[i];
-    buf[off + 11] = 0x20;                 /* archive */
-    for (i = 12; i < 32; i++)
-        buf[off + i] = 0;
-    put16(buf + off + 16, 0x0021);        /* created and written 1980-01-01 */
-    put16(buf + off + 18, 0x0021);
-    put16(buf + off + 24, 0x0021);
-    put16(buf + off + 20, c >> 16);
-    put16(buf + off + 26, c);
-    put32(buf + off + 28, n);
+    for (i = 0; i < 32; i++)
+        d[i] = i < 11 ? (uint8_t)g->dip[i] : 0;
+    d[11] = 0x20;                     /* archive */
+    d[16] = d[18] = d[24] = 0x21;     /* created and written 1980-01-01 */
+    U16(d + 20) = (uint16_t)(c >> 16);
+    U16(d + 26) = (uint16_t)c;
+    d[28] = (uint8_t)n;
     return write_sector(lba);
 }
 
@@ -664,26 +609,25 @@ int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint3
 uint8_t file_ext[3];
 uint32_t parent;
 
-/* The folder's last 64 entries. A long name comes before its entry in up to
- * 20 pieces, last piece first, and stays here until its entry comes. */
-static uint8_t entries[64 * 32];
-
-static uint8_t *entry_at(uint32_t n) { return entries + ((n & 63) << 5); }
-
 /* The row for the entry being looked at, in the part's spare place. Its name
  * is decoded a character at a time, only as far as a comparison needs:
- * row->len characters up to now. */
+ * row->len characters up to now. A long name comes before its entry in up to
+ * 20 pieces, last piece first, which are still in walk_buf then. */
 static struct row *row;
 static uint32_t row_n;                /* the entry's number in the folder */
 static uint32_t row_pieces;           /* of its long name still to decode, or 0 */
 
-/* where the characters are in a piece of a long name, two bytes each */
-static const uint8_t lfn_at[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
-
-/* a character of a name as a tile code */
-static uint8_t tile(uint32_t c)
+/* character i of a piece of a long name; they are two bytes each */
+static uint32_t lfn_char(uint32_t piece, uint32_t i)
 {
-    return c < 32 || c > 126 || c == '^' || c == '`' ? '?' : (uint8_t)c;
+    i = 2 * i + (i < 5 ? 1 : i < 11 ? 4 : 6);
+    return le16(entry_at(row_n - piece) + i);
+}
+
+/* adds a character to the row's name, as a tile code */
+static void row_add(uint32_t c)
+{
+    row->name[row->len++] = c < 32 || c > 126 || c == '^' || c == '`' ? '?' : (uint8_t)c;
 }
 
 static int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
@@ -691,15 +635,18 @@ static int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
 /* decodes the row's next character; returns 0 at the end of its name */
 static int row_more(void)
 {
-    uint32_t i = row->len, piece = i < 13 ? 1 : 2, c = 0;
-    if (i < GAME_NAME && piece <= row_pieces)
-        c = le16(entry_at(row_n - piece) + lfn_at[i < 13 ? i : i - 13]);
+    uint32_t i = row->len, piece = 1, c = 0;
+    if (i >= 13) {
+        i -= 13;
+        piece = 2;
+    }
+    if (row->len < GAME_NAME && piece <= row_pieces)
+        c = lfn_char(piece, i);
     if (c == 0) {
         row_pieces = 0;
         return 0;
     }
-    row->name[i] = tile(c);
-    row->len++;
+    row_add(c);
     return 1;
 }
 
@@ -707,15 +654,14 @@ static int row_more(void)
  * the card is the last part, so that no two entries are equal. */
 static int compare(const struct row *b)
 {
-    int i, c, d;
+    int i, d;
     if (row->kind != b->kind)
         return row->kind - b->kind;
     for (i = 0; i < row->len || row_more(); i++) {
         if (i == b->len)
             return 1;
-        c = row->name[i];
-        d = b->name[i];
-        if (c != d && (d = upper(c) - upper(d)) != 0)
+        d = upper(row->name[i]) - upper(b->name[i]);
+        if (d)
             return d;
     }
     if (i < b->len)
@@ -732,49 +678,35 @@ static int part_compare(const struct part *p, const struct row *b)
     return p->up ? -d : d;
 }
 
-/* The place in p where row belongs, or -1. The first row past a full p has
- * place PART_ROWS, and add_row notes it. In a big folder most rows are past a
- * full p or before the edge, so these two come first. */
-static int row_place(struct part *p, const struct row *edge)
+/* Puts row in its place in p, when it belongs there, and takes the place of
+ * the row that drops out, or a free one, for the next. */
+static void add_row(struct part *p, const struct row *edge)
 {
     int low = 0, high = p->n, d;
-    if (high == PART_ROWS) {
-        d = part_compare(p, &p->row[p->order[high - 1]]);
-        if (d > 0)
-            return p->more ? -1 : high;
-        if (d == 0)
-            return -1;                /* read twice, in a chain with a loop */
-        high--;
-    }
+    uint8_t spare = p->order[PART_ROWS];
     if (edge && part_compare(p, edge) <= 0)
-        return -1;
+        return;
     while (low < high) {
         int middle = (low + high) >> 1;
         d = part_compare(p, &p->row[p->order[middle]]);
         if (d == 0)
-            return -1;
+            return;                   /* read twice, in a chain with a loop */
         if (d < 0)
             high = middle;
         else
             low = middle + 1;
     }
-    return low;
-}
-
-/* puts row at place i, and takes the place of the row that drops out, or a
- * free one, for the next */
-static void add_row(struct part *p, int i)
-{
-    int j;
     if (p->n == PART_ROWS)
         p->more = 1;
     else
         p->n++;
-    if (i == PART_ROWS)
+    if (low == PART_ROWS)
         return;
-    for (j = PART_ROWS; j > i; j--)
-        p->order[j] = p->order[j - 1];
-    p->order[i] = (uint8_t)(row - p->row);
+    while (row_more())
+        ;
+    for (d = PART_ROWS; d > low; d--)
+        p->order[d] = p->order[d - 1];
+    p->order[low] = spare;
     row = &p->row[p->order[PART_ROWS]];
 }
 
@@ -784,8 +716,6 @@ static uint32_t lfn_pieces(const uint8_t *d)
 {
     const uint8_t *p;
     uint32_t i, sum = 0;
-    if ((entry_at(row_n - 1)[11] & 0x3f) != 0x0f)
-        return 0;
     for (i = 0; i < 11; i++)
         sum = ((sum << 7 | sum >> 1) + d[i]) & 0xff;
     for (i = 1; i <= 20; i++) {
@@ -802,65 +732,54 @@ static uint32_t lfn_pieces(const uint8_t *d)
  * a longer one cut to its first 3 characters. */
 static int lfn_ext(uint32_t pieces)
 {
-    const uint8_t *p = entry_at(row_n - pieces);
     int dot = 0;
-    while (dot < 13 && le16(p + lfn_at[dot]))
+    while (dot < 13 && lfn_char(pieces, dot))
         dot++;
     dot -= file_ext[2] != ' ' ? 4 : file_ext[1] != ' ' ? 3 : 2;
     if (dot < 0) {                    /* in the piece before the last */
-        if (pieces == 1)
-            return 0;
-        p = entry_at(row_n - pieces + 1);
         dot += 13;
+        if (!--pieces)
+            return 0;
     }
-    return le16(p + lfn_at[dot]) == '.';
+    return lfn_char(pieces, dot) == '.';
 }
 
 static void folder_entry(const uint8_t *d, struct part *p, const struct row *edge)
 {
-    uint32_t pieces, i;
-    int place;
+    uint32_t i, a = d[11];
 
-    if (d[0] == 0xe5 || (d[11] & 0x3f) == 0x0f)
+    if (d[0] == 0xe5 || (a & 0x3f) == 0x0f)
         return;                       /* deleted, or a piece of a long name */
+    row->cluster = entry_cluster(d);
     if (d[0] == '.') {                /* . or .., which has its row already */
-        if (d[1] == '.' && entry_cluster(d))
-            parent = entry_cluster(d);
+        if (d[1] == '.' && row->cluster)
+            parent = row->cluster;
         return;
     }
-    if (d[11] & 0x0e)                 /* hidden, system or the volume label */
+    if (a & 0x0e)                     /* hidden, system or the volume label */
         return;
-    row->kind = ROW_FOLDER;
-    if (!(d[11] & 0x10)) {
-        row->kind = ROW_FILE;
-        for (i = 0; i < 3; i++)
-            if (d[8 + i] != file_ext[i])
-                return;
-    }
+    row->kind = a & 0x10 ? ROW_FOLDER : ROW_FILE;
+    for (i = 0; i < 3; i++)
+        if (d[8 + i] != file_ext[i] && row->kind == ROW_FILE)
+            return;
+    row->size = U32(d + 28);
     row->len = 0;
-    row_pieces = pieces = lfn_pieces(d);
+    row_pieces = lfn_pieces(d);
+    if (row->kind == ROW_FILE && row_pieces && !lfn_ext(row_pieces))
+        return;
     if (!row_more()) {
-        pieces = 0;
         for (i = 0; i < 11; i++) {
             if (i == 8 && d[8] != ' ')
-                row->name[row->len++] = '.';
+                row_add('.');
             if (d[i] != ' ')
-                row->name[row->len++] = tile(d[i]);
+                row_add(d[i]);
         }
     }
-    place = row_place(p, edge);
-    if (place < 0 || (pieces && row->kind == ROW_FILE && !lfn_ext(pieces)))
-        return;
-    while (row_more())
-        ;
-    row->cluster = entry_cluster(d);
-    row->size = le32(d + 28);
-    add_row(p, place);
+    add_row(p, edge);
 }
 
 int folder_part(uint32_t dir, const struct row *edge, struct part *p)
 {
-    uint32_t e, lba;
     uint8_t *d;
     int i;
 
@@ -868,159 +787,133 @@ int folder_part(uint32_t dir, const struct row *edge, struct part *p)
     for (i = 0; i <= PART_ROWS; i++)
         p->order[i] = (uint8_t)i;
     row = &p->row[PART_ROWS];
-    row_n = 0;
     entry_at(63)[11] = 0;             /* no long name before the first entry */
     parent = root;                    /* the root is cluster 0 in a .. entry */
     if (dir != root) {
         row->kind = ROW_PARENT;
-        row->name[0] = row->name[1] = '.';
-        row->len = 2;
+        row->len = 0;
+        row_add('.');
+        row_add('.');
         row->lba = 0;
-        row->entry = 0;
         row_pieces = 0;
-        i = row_place(p, edge);
-        if (i >= 0)
-            add_row(p, i);
+        add_row(p, edge);
     }
     walk_start(dir);
-    while ((lba = walk_next()) != CHAIN_END) {
-        d = entry_at(row_n);
-        if (lba == CHAIN_ERROR || !read_into(d, lba))
-            return 0;
-        for (e = 0; e < 16; e++, d += 32, row_n++) {
-            if (d[0] == 0)
-                return 1;
-            row->lba = lba;
-            row->entry = e & 15;
-            folder_entry(d, p, edge);
-        }
+    while ((d = walk_next()) != 0 && d[0]) {
+        row_n = walk_n - 1;
+        row->lba = walk_lba;
+        row->entry = row_n & 15;
+        folder_entry(d, p, edge);
     }
-    return 1;
+    return walk_lba != CHAIN_ERROR;
 }
 
-/* one read of many blocks: the next n bytes of the file, from lba on */
-static int take_piece(uint32_t lba, uint32_t n)
-{
-    uint32_t t;
-    int ok = 0;
-    if (cmd(18, hc ? lba : lba << 9, 0x01) == 0) {
-        block_left = block_crc = 0;
-        ok = take(n);
-        cmd(STOP, 0, 0x01);
-        t = TIMER;
-        while (spi(0xff) != 0xff && TIMER - t < MS(500))
-            ;                         /* busy while the card stops */
-    }
-    deselect();
-    return ok;
-}
-
-/* The clusters that follow each other on the card are one piece. After the
- * last cluster the chain must end: one that does not is followed for as long
- * as it takes to know that it has no loop. */
-SMALL static int load(uint32_t c, uint32_t size)
+/* The clusters that follow each other on the card are one piece, and one
+ * read. After the last cluster the chain must end: one that does not is
+ * followed for as long as it takes to know that it has no loop. */
+static int load(uint32_t c, uint32_t size)
 {
     uint32_t bytes = spc << 9, first, last, n, more;
+    int ok;
     while (size) {
-        if (!valid(c))
-            return c == CHAIN_ERROR ? LOAD_READ_ERROR : LOAD_BAD_FILE;
         first = c;
         n = 0;
         do {
             uint32_t part = size < bytes ? size : bytes;
+            if (!valid(c))
+                break;
             n += part;
             size -= part;
             last = c;
             c = chain_next(c);
         } while (size && c == last + 1);
-        if (!size) {
+        if (!size)
             for (more = 3 * chain_steps + 3; more && valid(c); more--)
                 c = chain_next(c);
-            if (c == CHAIN_BAD)
-                return LOAD_BAD_FILE;
-            if (c == CHAIN_ERROR)
-                return LOAD_READ_ERROR;
+        if (c == CHAIN_ERROR)
+            return LOAD_READ_ERROR;
+        if (c == CHAIN_BAD || !n)
+            return LOAD_BAD_FILE;
+        ok = read_start(cluster_lba(first));
+        if (ok) {
+            ok = take(n);
+            read_stop();
         }
-        if (!take_piece(cluster_lba(first), n))
+        deselect();
+        if (!ok)
             return LOAD_READ_ERROR;
     }
     return LOAD_OK;
 }
 
-SMALL int file_load(uint32_t cluster, uint32_t size)
+int file_load(uint32_t cluster, uint32_t size)
 {
-    int result;
-    if (!size)
-        return LOAD_BAD_FILE;
-    chain_start(cluster);
-    DL_CTRL = 0;
-    DL_CTRL = 1;
-    DL_ADDR = 0u - 1u;
-    result = load(cluster, size);
-    DL_CTRL = 0;
+    int result = LOAD_BAD_FILE;
+    if (size) {
+        chain_start(cluster);
+        DL_CTRL = 0;
+        DL_CTRL = 1;
+        DL_ADDR = 0u - 1u;
+        result = load(cluster, size);
+        DL_CTRL = 0;
+    }
     return result;
 }
 #endif
 
-/* key=value line scan: a line that starts with one of the keys and '='
- * sets that setting from the digit after it. */
+/* config.ini: a line that starts with one of the keys and '=' sets that
+ * setting from the digit after it. */
 #define KEYS 4
-static const char *const keys[KEYS] = { "scandoubler=", "50_60hz=", "hdmisound=", "ps2=" };
+static const char keys[KEYS][13] = { "scandoubler=", "50_60hz=", "hdmisound=", "ps2=" };
 static const uint8_t key_bit[KEYS] = { S_SCANDOUBLER, S_60HZ, S_HDMISOUND, S_PS2 };
 
-SMALL static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
+static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
 {
-    uint32_t lba = cluster_lba(c), n;
-    uint8_t m[KEYS];              /* key still matching this line */
-    uint32_t col = 0;
-    int k;
-    for (k = 0; k < KEYS; k++)
-        m[k] = 1;
+    uint32_t lba = cluster_lba(c), n, k, i, col = 0;
+    char line[13];                    /* the line's start, up to now */
     for (n = 0; n < size; n++) {
-        uint8_t ch;
+        char ch;
         if ((n & 511) == 0 && !read_sector(lba++))
             break;
-        ch = buf[n & 511];
+        ch = (char)buf[n & 511];
         if (ch == '\n' || ch == '\r') {
             col = 0;
-            for (k = 0; k < KEYS; k++)
-                m[k] = 1;
             continue;
         }
         for (k = 0; k < KEYS; k++) {
-            if (!m[k])
-                continue;
-            if (keys[k][col] == 0) {
+            for (i = 0; i < col && i < 12 && keys[k][i] == line[i]; i++)
+                ;
+            if (i && i == col && !keys[k][i]) {
                 if (ch == '0')
                     set &= ~(uint32_t)key_bit[k];
                 else if (ch == '1')
                     set |= key_bit[k];
-                m[k] = 0;
-            } else if ((uint8_t)keys[k][col] != ch) {
-                m[k] = 0;
             }
         }
-        col++;
+        if (col < 13)
+            line[col++] = ch;
     }
     return set;
 }
 
-SMALL int main(void)
+int main(void)
 {
     uint32_t set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND | S_PS2;
-    uint32_t m = 0, c, size = 0, cfg = 0, folder = 0;
-    char dir[12];
-    int i;
+    uint32_t m = 0, c, cfg = 0, folder = 0;
+    const uint8_t *d;
+    ALIGNED char dir[12];
 
     if (sd_init()) {
         set |= S_SD;
         c = fat_init();
         if (c) {
             set |= S_FAT32;
-            m = find(c, "MACHINES   ", &size);
-            if (m && (c = find(m, "NEXT       ", &size)) &&
-                (c = find(c, "CONFIG  INI", &size)))
-                set = read_config(c, size, set);
+            d = find(c, "MACHINES   ");
+            if (d) {
+                m = entry_cluster(d);
+                if ((d = find(m, "NEXT       ")) && (d = find(entry_cluster(d), "CONFIG  INI")))
+                    set = read_config(entry_cluster(d), U32(d + 28), set);
+            }
         }
     }
     /* the first write also tells the shell that it has the settings: the
@@ -1028,23 +921,30 @@ SMALL int main(void)
     SETTINGS = set;
 
     /* the core's folder, by the short name the shell holds for it */
-    for (i = 0; i < 4; i++) {
-        dir[i] = (char)(DIR_LO >> (8 * i));
-        dir[i + 4] = (char)(DIR_HI >> (8 * i));
+    U32(dir) = DIR_LO;
+    U32(dir + 4) = DIR_HI;
+    U32(dir + 8) = 0x202020u;
+    if (m && (d = find(m, dir))) {
+        folder = entry_cluster(d);
+        d = find(folder, "SHELL   CFG");
+        if (d) {
+            cfg = U32(d + 28);
+            if (cfg > 512)
+                cfg = 512;
+            if (!read_sector(cluster_lba(entry_cluster(d))))
+                cfg = 0;
+        }
     }
-    dir[8] = dir[9] = dir[10] = ' ';
-    dir[11] = 0;
-    if (m && (folder = find(m, dir, &size)) && (c = find(folder, "SHELL   CFG", &size)) &&
-        read_sector(cluster_lba(c)))
-        cfg = size < 512 ? size : 512;
 
     /* the card to the core: deselected, whatever happened above, and with
      * eight clocks after that, so it has let go of its data pin */
     deselect();
     CONTROL = CTL_SD;
 
-    if (cfg)
-        hud_run(buf, cfg, folder);
+    if (cfg) {
+        hud_cfg(buf, cfg, folder);
+        hud_run();
+    }
     for (;;)
         ;
 }

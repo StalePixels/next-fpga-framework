@@ -48,6 +48,7 @@ shell/
     shell_mcu.vhd         the microcontroller: SERV, RAM, SPI, counter, settings, HUD control
     shell_hud.vhd         the HUD overlay and its memory
     shell_hud_live.vhd    the same, in the middle of whatever picture the core sends
+    shell_hud_font_pkg.vhd  the HUD's tiles (firmware/build.py writes it)
     shell_ioctl.vhd       the core side of the download port
     shell_sram.vhd        the core's SRAM port
     shell_sd.vhd          the SD card's handover to the core
@@ -822,7 +823,7 @@ There are two programs from the same sources, because the RAM does not hold the 
 
 Both files hold a package called `shell_mcu_program_pkg`, so a build must have only one of them. The build scripts choose it from `build.txt`.
 
-`firmware/build.py` builds both programs and writes both files. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated files are in the repository, so building a core needs none of them. The program, its data and its stack share the 16 KB RAM, and the link fails when less than 768 bytes are left for the stack.
+`firmware/build.py` builds both programs and writes both files. It also writes `shell/common/shell_hud_font_pkg.vhd`, the HUD's tiles, from `firmware/font.txt`, and prints the size of each program and the bytes left for the stack. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated files are in the repository, so building a core needs none of them. The program, its data and its stack share the 16 KB RAM, so the code is compiled for size, and the link fails when less than 768 bytes are left for the stack. When the clock module loses its lock, the microcontroller starts again with the RAM as it was. So the program clears its variables first, and has none with a value from the bitstream: the link fails when there is one.
 
 ## HUD
 
@@ -834,7 +835,7 @@ With `timing = direct`, and on VGA with `stored`, the HUD measures the picture t
 - A tilemap and an attribute map, one byte per cell each. The attribute is the Spectrum's: ink, paper and bright. Bit 7, the Spectrum's flash bit, makes the cell transparent: the core's picture shows and the tile is not drawn.
 - Its 4 KB memory is one block RAM port for the microcontroller, which writes it, and one for the video side, which reads each cell's tile row and attribute during the cell before it.
 
-The microcontroller carries the font: the ZX Spectrum character set from the ZX Spectrum 48K ROM (0x3D00 to 0x3FFF, Amstrad's copyright, used with Amstrad's permission), with an up arrow at 0x5E, `£` at 0x60 and `©` at 0x7F, as tile codes 32 to 127, plus tile 1, the diagonal half cell that draws the menu's colour stripes.
+The bitstream loads the tiles into the HUD's memory, and nothing writes them after that: the ZX Spectrum character set from the ZX Spectrum 48K ROM (0x3D00 to 0x3FFF, Amstrad's copyright, used with Amstrad's permission), with an up arrow at 0x5E, `£` at 0x60 and `©` at 0x7F, as tile codes 32 to 127, plus tile 1, the diagonal half cell that draws the menu's colour stripes.
 
 The core's folder `/machines/<dir>/` holds `shell.cfg`, which the tool makes. At start the microcontroller looks for it, by the short name `dir` that the tool puts into the shell. With no `shell.cfg` there is no HUD: the core starts and DRIVE does nothing. The core starts at once in either case.
 
@@ -1123,6 +1124,6 @@ These parts have other notices, and they do not limit the licence of a core eith
 - the two HDMI serialiser files in `shell/third_party/`: BSD 2-clause, in each file;
 - SERV, in `shell/third_party/serv/` and `shell/serv_ise/`: ISC, in `shell/third_party/serv/LICENSE`;
 - the pin assignments in `shell/boards/issue2/shell_issue2.ucf`: the BSD-type notice of their authors, in the file;
-- the HUD font in `firmware/font.c`, which is also in `shell_mcu_program_pkg.vhd` and `shell_mcu_program_files_pkg.vhd`: the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
+- the HUD font in `firmware/font.txt`, which is also in `shell_hud_font_pkg.vhd`: the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
 
 The BSD and ISC notices go with every release of a bitstream. The tool writes them to `NOTICES.TXT` in `build/out/`, with the licence of the shell and the `licence` that `core.ini` gives. Keep that file beside the bitstream. A core that uses files of other people adds their notices itself.

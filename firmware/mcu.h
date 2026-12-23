@@ -9,6 +9,8 @@
 
 #include <stdint.h>
 
+void *memcpy(void *dst, const void *src, unsigned n);
+
 #define REG(n) (*(volatile uint32_t *)(0x80000000u + 4u * (n)))
 #define SPI_DATA  REG(0)   /* write: send a byte; read: bits 7..0 received, bit 8 busy */
 #define SPI_CTRL  REG(1)   /* bit 0: chip select 0 active, bit 1: fast clock */
@@ -59,8 +61,7 @@
 #define CLK_HZ    12500000u
 #define MS(n)     ((n) * (CLK_HZ / 1000u))
 
-/* tile codes 32 to 127 */
-extern const uint8_t font[96][8];
+#define ALIGNED __attribute__((aligned(4)))
 
 /* the card sector buffer */
 extern uint8_t buf[512];
@@ -81,7 +82,7 @@ struct game {
     uint32_t cluster, size;
     uint8_t name_len;
     uint8_t name[GAME_NAME];          /* tile codes */
-    uint8_t sfn[8];                   /* the file's short name, without .NCR */
+    char dip[11];                     /* its settings file's short name */
 };
 
 /* fills g with up to max game files from the folder at cluster dir;
@@ -140,8 +141,10 @@ int file_load(uint32_t cluster, uint32_t size);
 
 #endif
 
-/* runs the HUD with the core's shell.cfg (len bytes, in buf) and the
- * core's folder; does not return */
-void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder);
+/* takes the core's shell.cfg (len bytes at cfg) and the core's folder */
+void hud_cfg(const uint8_t *cfg, uint32_t len, uint32_t folder);
+
+/* runs the HUD; does not return */
+void hud_run(void);
 
 #endif
