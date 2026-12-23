@@ -806,7 +806,7 @@ blocks =
     0 0x4000 rom2.bin
 ```
 
-Each block line is an `ioctl_index`, a start address and a file relative to `game.ini`. The blocks load in the order listed.
+Each block line is an `ioctl_index`, a start address and a file relative to `game.ini`. The blocks load in the order listed. Blocks that follow on from each other, with the same index and each from the address where the one before it ends, become one load record in the game file. So a game in many files takes little of the header, and `ioctl_download` stays high from the first of them to the last.
 
 An optional `[dips]` section gives the game's DIP switches:
 
@@ -818,7 +818,7 @@ switches =
     Bonus; 4; Off,On
 ```
 
-`default` is the DIP switch bytes, in hex: the game's defaults. Each switch line is a name, its bits (one bit, or the first and last) and its choices, whose values count up from 0. A switch is 1 to 8 bits, within at most 8 bytes. `mra = game.mra` in `[dips]` instead takes the defaults and switches from a MiSTer MRA file's `<switches>` entry, with each `<dip>`'s `name`, `bits`, `ids` and optional `values`.
+`default` is the DIP switch bytes, in hex: the game's defaults. Each switch line is a name, its bits (one bit, or the first and last) and its choices, whose values count up from 0. A fourth field gives the values when they do not: `Colour test; 0,1; Off,On; 0,3`. A switch is 1 to 8 bits, within at most 8 bytes. `mra = game.mra` in `[dips]` instead takes the defaults and switches from a MiSTer MRA file's `<switches>` entry, with each `<dip>`'s `name`, `bits`, `ids` and optional `values`.
 
 The file holds, in order: the bytes `SPNC`, a format version (1), the name's length, the number of load records and the number of DIP switch records; the name in tile codes; the load records, 12 bytes each (index, three zero bytes, then the address and the length, 32 bits each, low byte first); the DIP switch records, each a length byte and that many bytes (below); the CRC-32 (as zlib computes it, low byte first) of every byte of the file but these four; then the ROM data of each load record in turn. Everything before the ROM data fits in the first 512 bytes.
 

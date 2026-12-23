@@ -45,14 +45,15 @@ loads:
     [dips]
     default = <byte>,<byte>,...
     switches =
-        <name>; <bits>; <choice>,<choice>,...
+        <name>; <bits>; <choice>,<choice>,...[; <value>,<value>,...]
         ...
 
 Each block is a file, relative to game.ini, sent through the download port
-with that index from that address, in the order listed. [dips] is optional:
+with that index from that address, in the order listed. Blocks that follow on
+from each other, with the same index, are one load record. [dips] is optional:
 default gives the DIP switch bytes, in hex, and each switch line its name,
 its bits (one bit number, or the first and last, as "0,1") and its choices,
-whose values count up from 0. "mra = <file.mra>" in [dips] takes the same
+whose values count up from 0 unless the line gives them. "mra = <file.mra>" in [dips] takes the same
 from a MiSTer MRA file's <switches> entry instead.
 """
 
@@ -597,12 +598,35 @@ def dips_from_ini(path, section):
     switches = []
     for line in section.get("switches", "").strip().splitlines():
         parts = [p.strip() for p in line.split(";")]
-        if len(parts) != 3:
-            raise ToolError(f"{path}: [dips] '{line}' is not <name>; <bits>; <choices>")
+        if len(parts) not in (3, 4):
+            raise ToolError(f"{path}: [dips] '{line}' is not <name>; <bits>; <choices>, "
+                            f"with or without ; <values>")
         first, count = bit_range(f"{path}: [dips] {parts[0]}", parts[1])
         texts = [t.strip() for t in parts[2].split(",")]
-        switches.append((parts[0], first, count, list(enumerate(texts))))
+        values = list(range(len(texts)))
+        if len(parts) == 4:
+            try:
+                values = [int(v, 0) for v in parts[3].split(",")]
+            except ValueError:
+                raise ToolError(f"{path}: [dips] {parts[0]}: the values must be numbers")
+        if len(values) != len(texts):
+            raise ToolError(f"{path}: [dips] {parts[0]}: choices and values differ in number")
+        switches.append((parts[0], first, count, list(zip(values, texts))))
     return dip_records(str(path), default, switches)
+
+
+def join_loads(loads):
+    """One load in place of loads that follow on from each other: the same
+    ioctl_index, each from the address where the one before it ends."""
+    joined = []
+    for index, address, data in loads:
+        if joined:
+            i, a, d = joined[-1]
+            if i == index and a + len(d) == address:
+                joined[-1] = (i, a, d + data)
+                continue
+        joined.append((index, address, data))
+    return joined
 
 
 def ncr_from_ini(path):
@@ -633,7 +657,7 @@ def ncr_from_ini(path):
     if not loads:
         raise ToolError(f"{path}: [load] lists no blocks")
     dips = dips_from_ini(path, ini["dips"]) if "dips" in ini else []
-    return ncr_build(tile_codes(f"{path}: [game] name", name), loads, dips)
+    return ncr_build(tile_codes(f"{path}: [game] name", name), join_loads(loads), dips)
 
 
 def solve_audio_ncts(pix_hz):
