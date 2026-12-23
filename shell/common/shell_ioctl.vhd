@@ -10,9 +10,13 @@
 --                   ioctl_dout valid
 --   ioctl_wait      from the core: while high, no ioctl_wr comes
 --
+-- A byte that still waits for the core when the download ends is dropped:
+-- there is no ioctl_wr with ioctl_download low, and the next download starts
+-- with its own first byte.
+--
 -- The microcontroller (shell_mcu, on i_mcu_clk) holds each byte's address
 -- and data still until this side has taken them: a change of i_req asks,
--- and o_ack follows i_req once the byte is out. The address, data and index
+-- and o_ack follows i_req once the byte is out or dropped. The address, data and index
 -- pass two-register synchronisers, whose first registers are named
 -- cdc_meta_* (the board constraint files remove timing checks on paths
 -- into them), and are taken a clock after the change of i_req has passed
@@ -99,8 +103,14 @@ begin
             ioctl_wr <= '1';
             req_seen <= not req_seen;
             o_ack    <= not req_seen;
-         elsif req_sync /= req_seen and ioctl_wait = '0' then
-            pending <= '1';
+         elsif req_sync /= req_seen then
+            if on_sync = '0' then
+               -- the download is over: the byte counts as taken, with no ioctl_wr
+               req_seen <= not req_seen;
+               o_ack    <= not req_seen;
+            elsif ioctl_wait = '0' then
+               pending <= '1';
+            end if;
          end if;
       end if;
    end process;

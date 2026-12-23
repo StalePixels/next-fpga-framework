@@ -45,6 +45,8 @@
 --   SRAM_PORT      the SRAM port (shell_sram), on i_clk_core(SRAM_CLOCK)
 --   SD_TO_CORE     the SD card goes to the core when the microcontroller has
 --                  read its files (shell_sd)
+--   CORE_RATES     2 for a core with a second timing: video_2 says which one
+--                  the core sends, and rate_choice what the menu asks for
 --   MOUSE_TO_CORE  the PS/2 port that the keyboard does not use goes to the
 --                  core for a mouse
 -- The core sits in shell_core, which the tool writes: it has every port here
@@ -140,6 +142,11 @@ architecture rtl of shell_main is
    signal hsync, vsync   : std_logic;
    signal hblank, vblank : std_logic;
    signal pix_index      : std_logic_vector(7 downto 0);
+   signal video_2        : std_logic;                      -- from the core
+   signal rate_2         : std_logic;                      -- the same, from a register
+   signal mcu_video_2    : std_logic;                      -- on i_clk_shell
+   signal mcu_choice     : std_logic_vector(1 downto 0);   -- on i_clk_shell
+   signal rate_choice    : std_logic_vector(1 downto 0);
 
    constant SETTINGS_INIT : std_logic_vector(4 downto 0) := "00111";
    signal mcu_settings   : std_logic_vector(4 downto 0);
@@ -282,6 +289,8 @@ begin
       HBlank => hblank,
       VBlank => vblank,
       pix_index => pix_index,
+      video_2     => video_2,
+      rate_choice => rate_choice,
       AUDIO_L => audio_l,
       AUDIO_R => audio_r,
       AUDIO_S => audio_s,
@@ -357,6 +366,8 @@ begin
       o_sd_give  => mcu_sd_give,
       i_input    => menu_input,
       o_control  => mcu_control,
+      i_video_2     => mcu_video_2,
+      o_rate_choice => mcu_choice,
       o_hud_we   => hud_we,
       o_hud_addr => hud_addr,
       o_hud_data => hud_data,
@@ -377,6 +388,52 @@ begin
          i_level => mcu_settings(i),
          o_level => settings(i)
       );
+   end generate;
+
+   ------------------------------------------------------------------
+   -- the core's two timings: which one it sends, and the menu's choice
+   ------------------------------------------------------------------
+
+   gen_two_rates : if CORE_RATES = 2 generate
+      signal choice_core : std_logic_vector(1 downto 0);
+      signal choice_d    : std_logic_vector(1 downto 0) := "00";
+      signal choice      : std_logic_vector(1 downto 0) := "00";
+      signal video_2_d   : std_logic := '0';
+      signal video_2_mcu : std_logic := '0';
+   begin
+      process (i_clk_core(0))
+      begin
+         if rising_edge(i_clk_core(0)) then
+            video_2_d <= video_2;
+            -- a register of its own, so the two synchronisers do not share
+            -- their input
+            video_2_mcu <= video_2_d;
+            -- the two bits can arrive a clock apart: the core gets them when
+            -- they have been the same for two clocks
+            choice_d <= choice_core;
+            if choice_d = choice_core then
+               choice <= choice_core;
+            end if;
+         end if;
+      end process;
+
+      rate_2      <= video_2_d;
+      rate_choice <= choice;
+
+      video_2_sync : entity work.shell_sync
+      port map (i_clk => i_clk_shell, i_level => video_2_mcu, o_level => mcu_video_2);
+
+      gen_choice : for i in 0 to 1 generate
+         choice_sync : entity work.shell_sync
+         port map (i_clk => i_clk_core(0), i_level => mcu_choice(i), o_level => choice_core(i));
+      end generate;
+   end generate;
+
+   -- one timing: all of these are 0
+   gen_one_rate : if CORE_RATES = 1 generate
+      rate_2      <= video_2;
+      mcu_video_2 <= video_2;
+      rate_choice <= mcu_choice;
    end generate;
 
    ------------------------------------------------------------------
@@ -743,6 +800,7 @@ begin
       signal hdmi_v     : natural range 0 to HDMI_V_TOTAL - 1;
       signal hdmi_hs_0  : std_logic;
       signal hdmi_vs_0  : std_logic;
+      signal hdmi_rate  : std_logic;
       signal hdmi_rgb_1 : std_logic_vector(23 downto 0);
       signal hdmi_de_1  : std_logic;
       signal hdmi_hs_1  : std_logic;
@@ -758,7 +816,9 @@ begin
          i_b        => mix_b,
          i_hblank   => hblank,
          i_vblank   => vblank,
+         i_video_2  => rate_2,
          i_clk_hdmi => i_clk_hdmi,
+         o_rate     => hdmi_rate,
          o_h        => hdmi_h,
          o_v        => hdmi_v,
          o_hs_0     => hdmi_hs_0,
@@ -807,6 +867,7 @@ begin
             i_v            => hdmi_v,
             i_hs_0         => hdmi_hs_0,
             i_vs_0         => hdmi_vs_0,
+            i_rate         => hdmi_rate,
             i_rgb_1        => hdmi_rgb_1,
             i_de_1         => hdmi_de_1,
             i_hs_1         => hdmi_hs_1,
@@ -854,6 +915,7 @@ begin
             i_clk    => i_clk_hdmi,
             i_h      => hdmi_h,
             i_v      => hdmi_v,
+            i_rate   => hdmi_rate,
             i_rgb_1  => hdmi_rgb_1,
             i_de_1   => hdmi_de_1,
             i_hs_1   => hdmi_hs_1,
@@ -1042,6 +1104,7 @@ begin
             i_v            => hdmi_v,
             i_hs_0         => hdmi_hs_0,
             i_vs_0         => hdmi_vs_0,
+            i_rate         => rate_2,
             i_rgb_1        => hdmi_rgb,
             i_de_1         => hdmi_de,
             i_hs_1         => hdmi_hs_1,
@@ -1089,6 +1152,7 @@ begin
             i_clk    => i_clk_hdmi,
             i_h      => hdmi_h,
             i_v      => hdmi_v,
+            i_rate   => rate_2,
             i_rgb_1  => hdmi_rgb,
             i_de_1   => hdmi_de,
             i_hs_1   => hdmi_hs_1,

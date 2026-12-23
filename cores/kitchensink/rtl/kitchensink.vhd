@@ -11,6 +11,9 @@
 --   mouse_pointer.vhd  the mouse port
 --   typed_text.vhd     the keyboard's event view, with the printed symbols
 --
+-- core_top, the entity that the shell takes, is in core_top.vhd. The build with
+-- two-rates.ini has two_rates.vhd in its place, which changes long_frame.
+--
 -- clk(0) runs at 24 MHz (see core.ini). ce_pix pulses every fourth clock,
 -- so pixels run at 6 MHz.
 --
@@ -18,6 +21,7 @@
 --          15.625 kHz
 --   frame: 262 lines, 240 visible, VSync on lines 243 and 244
 --          59.64 Hz
+--          with long_frame 312 lines, 50.08 Hz
 --
 -- Picture, 320 x 240:
 --   rows   0-63   eight colour bars, 40 pixels each: white, yellow, cyan,
@@ -81,7 +85,7 @@ use ieee.math_real.all;
 use work.core_build_pkg.all;
 use work.font8x8_pkg.all;
 
-entity core_top is
+entity kitchensink is
    port (
       clk    : in  std_logic_vector(CORE_CLOCKS - 1 downto 0);
       reset  : in  std_logic;
@@ -94,6 +98,7 @@ entity core_top is
       VSync  : out std_logic;
       HBlank : out std_logic;
       VBlank : out std_logic;
+      long_frame : in  std_logic;   -- changes in VBlank
 
       AUDIO_L : out std_logic_vector(15 downto 0);
       AUDIO_R : out std_logic_vector(15 downto 0);
@@ -102,8 +107,6 @@ entity core_top is
       joystick_0 : in  std_logic_vector(31 downto 0);
       joystick_1 : in  std_logic_vector(31 downto 0);
       ps2_key    : in  std_logic_vector(10 downto 0);
-      keyb_row   : out std_logic_vector(7 downto 0);   -- matrix view: not in this build, and every core has the ports
-      keyb_col   : in  std_logic_vector(6 downto 0);   -- not read, so the tools warn about it
       nmi_press  : in  std_logic;
       settings   : in  std_logic_vector(4 downto 0);   -- scandoubler, 50_60hz, hdmisound, SD, FAT32
 
@@ -132,7 +135,7 @@ entity core_top is
    );
 end entity;
 
-architecture rtl of core_top is
+architecture rtl of kitchensink is
 
    constant H_VISIBLE  : natural := 320;
    constant H_SYNC_ON  : natural := 328;
@@ -142,6 +145,7 @@ architecture rtl of core_top is
    constant V_SYNC_ON  : natural := 243;
    constant V_SYNC_OFF : natural := 245;
    constant V_TOTAL    : natural := 262;
+   constant V_LONG     : natural := 312;
 
    constant BLOCK_W    : natural := 8;
    constant BLOCK_LAST : natural := H_VISIBLE - BLOCK_W;
@@ -151,7 +155,7 @@ architecture rtl of core_top is
    signal ce        : std_logic := '0';
 
    signal hcount    : natural range 0 to H_TOTAL - 1 := 0;
-   signal vcount    : natural range 0 to V_TOTAL - 1 := 0;
+   signal vcount    : natural range 0 to V_LONG - 1 := 0;
    signal block_x   : natural range 0 to BLOCK_LAST := 0;
 
    signal r3, g3, b3 : std_logic_vector(2 downto 0) := (others => '0');
@@ -307,7 +311,7 @@ begin
          if ce = '1' then
             if hcount = H_TOTAL - 1 then
                hcount <= 0;
-               if vcount = V_TOTAL - 1 then
+               if (long_frame = '0' and vcount = V_TOTAL - 1) or (long_frame = '1' and vcount = V_LONG - 1) then
                   vcount <= 0;
                   if block_x /= BLOCK_LAST and reset = '0' then
                      block_x <= block_x + 1;
@@ -399,8 +403,6 @@ begin
          end if;
       end if;
    end process;
-
-   keyb_row <= (others => '1');
 
    -- panel text for the pixel the next ce_pix sends: the character and
    -- whether it shows pressed (ce_div 1), then its font row (ce_div 2)

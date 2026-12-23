@@ -49,6 +49,9 @@
 --               0x04C11DB7, starts from all ones when chip select 0 goes
 --               active and takes the high bit of each byte first, so it is
 --               0 after data that ends with its own CRC, high byte first.
+--   0x80000034  refresh rate: a read gives i_video_2 in bit 0; a write puts
+--               bits 1..0 on o_rate_choice, in a build with two core timings
+--               (CORE_RATES)
 --   0x40000000  HUD memory, 4 KB, byte stores only (o_hud_*); reads give
 --               nothing useful
 --
@@ -82,6 +85,10 @@ entity shell_mcu is
 
       i_input    : in  std_logic_vector(6 downto 0);
       o_control  : out std_logic_vector(2 downto 0);
+
+      i_video_2     : in  std_logic;   -- the core sends its second timing
+      o_rate_choice : out std_logic_vector(1 downto 0);   -- the menu's: 00 the
+                                       -- core decides, 01 the first, 10 the second
 
       o_hud_we   : out std_logic := '0';
       o_hud_addr : out std_logic_vector(11 downto 0) := (others => '0');
@@ -499,6 +506,8 @@ begin
                io_rdt(0) <= dl_busy;
             when "1100" =>
                io_rdt(1 downto 0) <= crc_zero & (spi_busy or dl_busy);
+            when "1101" =>
+               io_rdt(0) <= i_video_2;
             when others =>
                null;
          end case;
@@ -605,6 +614,28 @@ begin
 
    gen_no_sd_give : if not SD_TO_CORE generate
       sd_give <= '0';
+   end generate;
+
+   -- the user's choice of the core's two timings
+
+   gen_rate : if CORE_RATES = 2 generate
+      signal choice : std_logic_vector(1 downto 0) := "00";
+   begin
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            if i_reset = '1' then
+               choice <= "00";
+            elsif io_we = '1' and dbus_adr(5 downto 2) = "1101" then
+               choice <= dbus_dat(1 downto 0);
+            end if;
+         end if;
+      end process;
+      o_rate_choice <= choice;
+   end generate;
+
+   gen_no_rate : if CORE_RATES /= 2 generate
+      o_rate_choice <= "00";
    end generate;
 
    o_sd_cs_n  <= not spi_cs;

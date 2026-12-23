@@ -103,6 +103,7 @@ CFG_CORE_NAME = 1      # the core's name, tile codes
 CFG_CORE_VERSION = 2   # the core's version, tile codes
 CFG_GAMES = 3          # the HUD has the game list; no data
 CFG_FILES = 4          # the HUD has the file picker; the extension, as in a FAT short name
+CFG_RATES = 5          # the core has two timings; their rates in Hz, a byte each
 
 # core.cfg: the information keys the Next firmware's core screen shows, from
 # [core] keys of the same names. The lines of [core] firmware follow them.
@@ -205,6 +206,14 @@ HDMI_MODES = {
 # 50 Hz-class (576p).
 HDMI_60HZ_CLASS_HZ = 55.0
 
+# A build with two core timings ([video2]) has one HDMI line counter for both.
+# At this pixel it skips ahead, by what the line of each timing is short of the
+# counter's range, so that the end of a line has the same numbers for both. The
+# skip comes after HSync and the data island (shell_hdmi_island), and before the
+# last pixels of the line, which are the video preamble and guard band.
+HDMI_SKIP_PIXEL = 803
+HDMI_LINE_END = 10
+
 # Clock limits from the parts' data sheets, DS162 (Spartan-6, -2) and DS181
 # (Artix-7, -1 and -2). bufg is the BUFG limit, which holds for every clock
 # in a clock module: each one goes through a BUFG. On the Spartan-6 it is also
@@ -297,6 +306,29 @@ def read_core(core_dir, overlays):
             video[key] = ini_number(path, ini, "video", key, int)
         if video["h_visible"] > video["h_total"] or video["v_visible"] > video["v_total"]:
             raise ToolError(f"{path}: [video] visible size is larger than the total")
+    video["v2"] = None
+    if "video2" in ini:
+        if video["timing"] != "adapted":
+            raise ToolError(f"{path}: [video2] and [video] timing = {video['timing']}: only "
+                            f"adapted fits a second timing to HDMI. The other kinds take "
+                            f"any timing of the core as it is")
+        v2 = dict(h_total=video["h_total"], v_total=ini_number(path, ini, "video2", "v_total", int))
+        if "h_total" in ini["video2"]:
+            v2["h_total"] = ini_number(path, ini, "video2", "h_total", int)
+        if video["h_visible"] > v2["h_total"] or video["v_visible"] > v2["v_total"]:
+            raise ToolError(f"{path}: [video2] the visible size in [video] is larger than "
+                            f"the total")
+        slow = [video["pixel_rate"] / t["h_total"] < VGA_LINE_HZ for t in (video, v2)]
+        if slow[0] != slow[1]:
+            raise ToolError(f"{path}: [video2] one timing needs the VGA scan doubler and the "
+                            f"other does not: both must have lines below, or both above, "
+                            f"{VGA_LINE_HZ / 1e3:g} kHz")
+        for t in (video, v2):
+            hz = video["pixel_rate"] / (t["h_total"] * t["v_total"])
+            if not 1 <= round(hz) <= 255:
+                raise ToolError(f"{path}: [video2] a frame rate of {hz:.6f} Hz does not fit "
+                                f"shell.cfg, which takes 1 to 255 Hz")
+        video["v2"] = v2
     for key in ("vga", "hdmi"):
         video[key] = ini_choice(path, ini, "video", key, "yes") == "yes"
     if not video["vga"] and not video["hdmi"]:
@@ -506,7 +538,7 @@ def notices(core):
     return own + "".join(f"\n{'-' * 72}\n{title}\n\n{text}\n" for title, text in parts)
 
 
-def shell_cfg(core):
+def shell_cfg(core, vp):
     data = bytearray(SHELL_CFG_MAGIC) + bytes([SHELL_CFG_VERSION])
     for kind, tiles in ((CFG_CORE_NAME, core["name_tiles"]),
                         (CFG_CORE_VERSION, core["version_tiles"])):
@@ -515,6 +547,8 @@ def shell_cfg(core):
         data += bytes([CFG_GAMES, 0])
     if core["files"]:
         data += bytes([CFG_FILES, 3]) + core["files"].ljust(3).encode("ascii")
+    if vp.get("second"):
+        data += bytes([CFG_RATES, 2, round(vp["frame_hz"]), round(vp["second"]["frame_hz"])])
     data += bytes([0])
     return bytes(data)
 
@@ -728,14 +762,35 @@ def plan_video(video, clk0_hz):
         raise ToolError("[video] pixel_rate must divide the first clock by a whole "
                         "number of 2 or more: ce_pix pulses once every that many "
                         "clocks")
+    plan = plan_timing(video, round(ce_period))
+    if video["v2"]:
+        plan["second"] = plan_timing(dict(video, **video["v2"]), round(ce_period), plan)
+    return plan
+
+
+def plan_timing(video, ce_period, clock=None):
+    """The HDMI mode, scaling and frame lock for one timing of the core. The
+    second timing of a build uses the HDMI pixel clock of the first: its line is
+    the whole number of pixels that fits, and `extra` lines have one more, so
+    that the HDMI frame is less than a pixel shorter than the core's."""
     frame_hz = video["pixel_rate"] / (video["h_total"] * video["v_total"])
     mode = "480p" if frame_hz >= HDMI_60HZ_CLASS_HZ else "576p"
     h, v = HDMI_MODES[mode]["h"], HDMI_MODES[mode]["v"]
     h_total, v_total = sum(h), sum(v)
+    extra = 0
+    if clock and video["hdmi"]:
+        frame = clock["target_hz"] / frame_hz
+        h_total = int(frame + 1e-6) // v_total
+        extra = int(frame + 1e-6) - h_total * v_total
+        if h_total < HDMI_SKIP_PIXEL + 1 + HDMI_LINE_END:
+            raise ToolError(f"[video2] at {frame_hz:.6f} Hz a line of HDMI {mode} is {h_total} "
+                            f"pixels of the first timing's clock. It needs "
+                            f"{HDMI_SKIP_PIXEL + 1 + HDMI_LINE_END}, for the picture, HSync, the "
+                            f"data island and the video preamble")
     width, lines = video["h_visible"], video["v_visible"]
     plan = dict(timing="adapted", direct=False, stored=False, mode=mode, h=h, v=v, h_total=h_total, v_total=v_total,
                 vic=HDMI_MODES[mode]["vic"], vga=video["vga"], hdmi=video["hdmi"],
-                ce_period=round(ce_period), frame_hz=frame_hz,
+                ce_period=ce_period, frame_hz=frame_hz, extra=extra,
                 target_hz=h_total * v_total * frame_hz, width=width, lines=lines)
     if not video["hdmi"]:
         # no HDMI in this build: nothing uses these
@@ -761,15 +816,24 @@ def plan_video(video, clk0_hz):
     # must have finished showing line k by then. A picture that starts well
     # down the HDMI frame would be shown too late for that, so its flag comes
     # `lead` lines early, at the start of a horizontal blanking.
+    # The extra pixels are in the first `extra` lines from the first active one, so
+    # those start later than lines of equal length would: late(n, delta) is that,
+    # in lines, for the nth line after the flag.
     core_line = v_total / video["v_total"]
+    late = lambda n, delta: (min(max(n - delta, 0), extra) - n * extra / v_total) / h_total
     blank = 1 - width / video["h_total"]
     for lead in range(video["v_total"] - lines):
         first = (lead + blank) * core_line if lead else 0.0
         need = max(first + (k + 1) * core_line - offset - scale * k for k in range(lines))
         delta = max(1, math.ceil(need + 0.5))
+        if extra and any(first + (k + 1) * core_line + 0.5 >
+                         delta + offset + scale * k + late(delta + offset + scale * k, delta)
+                         for k in range(lines)):
+            delta += 1
         if delta <= v[3] - 1 and all(
                 first + (k + HDMI_BUFFER_LINES) * core_line >=
-                delta + offset + scale * k + scale + 0.5 for k in range(lines)):
+                delta + offset + scale * k + scale + 0.5 +
+                late(delta + offset + scale * k + scale, delta) for k in range(lines)):
             break
     else:
         raise ToolError(f"{mode}: the {HDMI_BUFFER_LINES}-line HDMI buffer cannot hold "
@@ -784,6 +848,42 @@ def plan_video(video, clk0_hz):
                 wait_line=v_total - 1 - delta,
                 frame_line=video["v_total"] - lead if lead else 0)
     return plan
+
+
+def rate_pairs(vp):
+    """The numbers of shell_hdmi's timing generator that depend on the timing, as
+    pairs, and the ranges of its counters. Both timings share the counters: the
+    last active line and the last line of the frame have the same numbers for
+    both, and so has the end of a line. The line counter jumps over the
+    numbers that a timing does not have when it leaves the wait line, and the
+    pixel counter at HDMI_SKIP_PIXEL."""
+    sets = [vp, vp.get("second") or vp]
+    active = max(s["v"][0] for s in sets)
+    total = active + max(sum(s["v"][1:]) for s in sets)
+    h_total = max(s["h_total"] + (s["extra"] > 0) for s in sets)
+    pairs = dict(H_SYNC_START=[], H_SYNC_END=[], H_SKIP=[], V_FIRST=[], V_SYNC_START=[], V_SYNC_END=[],
+                 WAIT_LINE=[], NEXT_LINE=[], FRAME_LINE=[], V_PICTURE=[], V_SCALE=[])
+    for s in sets:
+        h, v = s["h"], s["v"]
+        up = active - v[0]
+        pairs["H_SYNC_START"].append(h[0] + h[1])
+        pairs["H_SYNC_END"].append(h[0] + h[1] + h[2])
+        pairs["H_SKIP"].append(h_total - s["h_total"])
+        pairs["V_FIRST"].append(up)
+        pairs["V_SYNC_START"].append(up + v[0] + v[1])
+        pairs["V_SYNC_END"].append(up + v[0] + v[1] + v[2])
+        pairs["WAIT_LINE"].append(up + s["wait_line"])
+        pairs["NEXT_LINE"].append(total - (sum(v) - 1 - s["wait_line"]))
+        pairs["FRAME_LINE"].append(s["frame_line"])
+        pairs["V_PICTURE"].append(up + s["offset"])
+        pairs["V_SCALE"].append(s["scale"])
+    # the second timing's lines in the order they come: the long ones are below
+    # the line number `long`
+    second = sets[1]
+    order = list(range(pairs["V_FIRST"][1], pairs["WAIT_LINE"][1] + 1))
+    order += list(range(pairs["NEXT_LINE"][1], total))
+    return dict(active=active, total=total, h_total=h_total, pairs=pairs,
+                long=order[second["extra"]] if second["extra"] else 0)
 
 
 def plan_sram(board, hz):
@@ -1121,10 +1221,10 @@ def silence_packet(number):
     return [0x02, 0x0F, 0x10 if number == 0 else 0], subs
 
 
-def vhdl_packets(vic, hdmi):
+def vhdl_packets(vic, vic2, hdmi):
     n, cts = hdmi["n"], hdmi["cts"]
     acr_sub = [0, cts >> 16, cts >> 8 & 255, cts & 255, n >> 16, n >> 8 & 255, n & 255]
-    avi = infoframe(0x82, 2, [0x00, 0x18, 0x08, vic] + [0] * 9)
+    avi, avi2 = (infoframe(0x82, 2, [0x00, 0x18, 0x08, code] + [0] * 9) for code in (vic, vic2))
     aif = infoframe(0x84, 1, [0x01] + [0] * 9)
     packets = [("null packet", ([0, 0, 0], [[0] * 7] * 4)),
                (f"audio clock regeneration: N {n}, CTS {cts}", ([1, 0, 0], [acr_sub] * 4)),
@@ -1155,6 +1255,16 @@ package shell_packets_pkg is
             words = [f'"{h}{c2:04b}{c1:04b}"' for h, c1, c2 in pix[8 * row:8 * row + 8]]
             last = p == 3 and row == 3
             lines.append("      " + ", ".join(words) + ("" if last else ","))
+    lines.append(f"""   );
+
+   -- The AVI InfoFrame of the core's second timing, VIC {vic2}. In a build with one
+   -- timing it is the same packet as the one above.
+   type avi_rom_t is array (0 to 31) of std_logic_vector(8 downto 0);
+   constant PACKET_AVI_2 : avi_rom_t := (""")
+    pix = packet_pixels(*avi2)
+    for row in range(4):
+        words = [f'"{h}{c2:04b}{c1:04b}"' for h, c1, c2 in pix[8 * row:8 * row + 8]]
+        lines.append("      " + ", ".join(words) + ("" if row == 3 else ","))
     lines.append("""   );
 
    -- The audio sample packets of silence, coded the same way, for a build
@@ -1512,7 +1622,7 @@ def vhdl_video_pkg(vp, src):
         # synthesis tools read their files
         vp = dict(dict(h=HDMI_MODES["480p"]["h"], v=HDMI_MODES["480p"]["v"]), **vp)
         vp.update(width=1, lines=1, x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0,
-                  wait_line=1, frame_line=0, vic=vp["vic"] or 1)
+                  wait_line=1, frame_line=0, vic=vp["vic"] or 1, extra=0, h_total=sum(vp["h"]))
     if vp["stored"]:
         title = """\
 -- HDMI 640 x 480 at 60 Hz, from whole frames in the SRAM. HDMI counters start
@@ -1527,6 +1637,25 @@ def vhdl_video_pkg(vp, src):
 -- {vp['width']} x {vp['lines']} visible pixels, each line shown {vp['scale']} times from
 -- HDMI line {vp['offset']}. HDMI counters start at the first active pixel."""
     h, v = vp["h"], vp["v"]
+    rates = rate_pairs(vp)
+    second = vp.get("second")
+    if second:
+        title += f"""
+--
+-- The core's second timing: HDMI {second['mode']} for a core frame of {second['frame_hz']:.6f} Hz,
+-- in lines of {second['h_total']} pixels, {second['extra']} of them one longer, each core line shown {second['scale']}
+-- times from HDMI line {second['offset']}. Both timings share the counters, so the constants
+-- without RATE_ give the counters' ranges and the first timing's syncs."""
+    comment = dict(H_SKIP="pixels that the pixel counter leaves out at HDMI_SKIP_PIXEL",
+                   V_FIRST="the first active line",
+                   WAIT_LINE="the wait line, and the line after it",
+                   FRAME_LINE="as HDMI_FRAME_LINE",
+                   V_PICTURE="the picture's first line")
+    pairs = ""
+    for name, pair in rates["pairs"].items():
+        if name in comment:
+            pairs += f"   -- {comment[name]}\n"
+        pairs += f"   constant RATE_{name:<12} : rate_t := ({pair[0]}, {pair[1]});\n"
     return f"""{HEADER.format(src=src)}
 {title}
 
@@ -1534,11 +1663,11 @@ package shell_video_pkg is
    constant HDMI_H_ACTIVE     : natural := {h[0]};
    constant HDMI_H_SYNC_START : natural := {h[0] + h[1]};
    constant HDMI_H_SYNC_END   : natural := {h[0] + h[1] + h[2]};
-   constant HDMI_H_TOTAL      : natural := {sum(h)};
-   constant HDMI_V_ACTIVE     : natural := {v[0]};
+   constant HDMI_H_TOTAL      : natural := {rates['h_total']};
+   constant HDMI_V_ACTIVE     : natural := {rates['active']};
    constant HDMI_V_SYNC_START : natural := {v[0] + v[1]};
    constant HDMI_V_SYNC_END   : natural := {v[0] + v[1] + v[2]};
-   constant HDMI_V_TOTAL      : natural := {sum(v)};
+   constant HDMI_V_TOTAL      : natural := {rates['total']};
    -- ce_pix pulses once every VIDEO_CE_PERIOD clocks of clk(0)
    constant VIDEO_CE_PERIOD   : positive := {vp['ce_period']};
    -- the HDMI frame waits at the end of this line for the core frame
@@ -1559,6 +1688,13 @@ package shell_video_pkg is
    constant HDMI_V_OFFSET     : natural := {vp['offset']};
    -- CEA-861 video identification code, sent in the AVI InfoFrame
    constant HDMI_VIC          : positive := {vp['vic']};
+
+   -- What depends on the core's timing, for the first and the second. With one
+   -- timing (CORE_RATES in shell_parts_pkg) both are the same.
+   type rate_t is array (0 to 1) of natural;
+   constant HDMI_SKIP_PIXEL   : natural := {HDMI_SKIP_PIXEL};
+{pairs}   -- the second timing's lines below this one have one more pixel
+   constant RATE_LONG_LINES   : natural := {rates['long']};
 end package;
 """
 
@@ -1611,6 +1747,8 @@ package shell_parts_pkg is
    constant SRAM_CLOCK : natural := {parts["sram"] or 0};
    -- the core gets the SD card when the microcontroller has read its files
    constant SD_TO_CORE : boolean := {flag(parts["sd"])};
+   -- the core's timings: 2 with [video2], which the core changes between
+   constant CORE_RATES : natural := {2 if video["v2"] else 1};
 end package;
 """
 
@@ -1668,6 +1806,10 @@ ioctl_wait     out std_logic
 INDEX_PORTS = """
 pix_index      out std_logic_vector(7 downto 0)
 """
+RATE_PORTS = """
+video_2        out std_logic
+rate_choice    in  std_logic_vector(1 downto 0)
+"""
 SRAM_PORTS = """
 sram_ready     in  std_logic
 sram_req       out std_logic
@@ -1697,7 +1839,8 @@ ps2_b_dat_low  out std_logic
 # use the SRAM and SD card ones then. The mouse's are 0, which pulls no pin:
 # without the mouse port the shell gives 1 on the inputs. Most follow one of
 # the part's inputs, so the synthesis tools have no unread input to report.
-IDLE_PORTS = dict(pix_index="(others => '0')", sram_req="sram_ready", sram_we="sram_done", sram_addr="(others => '0')",
+IDLE_PORTS = dict(pix_index="(others => '0')", video_2="rate_choice(0) and rate_choice(1)",
+                  sram_req="sram_ready", sram_we="sram_done", sram_addr="(others => '0')",
                   sram_be='"00"', sram_din="sram_dout", sd_cs_n="'1'", sd_sclk="sd_grant",
                   sd_mosi="sd_miso", ps2_b_clk_low="not ps2_b_clk_i",
                   ps2_b_dat_low="not ps2_b_dat_i")
@@ -1707,7 +1850,8 @@ def vhdl_core_wrapper(video, inputs, parts, src):
     """shell_core: every port the shell has for a core. It passes on the ones
     that core_top has."""
     ports, maps, rest = [], [], []
-    for text, on in ((CORE_PORTS, True), (INDEX_PORTS, video["index"]), (SRAM_PORTS, parts["sram"] is not None),
+    for text, on in ((CORE_PORTS, True), (INDEX_PORTS, video["index"]),
+                     (RATE_PORTS, video["v2"] is not None), (SRAM_PORTS, parts["sram"] is not None),
                      (SD_PORTS, parts["sd"]), (MOUSE_PORTS, inputs["mouse"])):
         for line in text.split("\n")[1:-1]:
             name, mode, kind = line.split(None, 2)
@@ -1770,7 +1914,7 @@ def prepare(core_dir, overlays):
     (gen / "build.txt").write_text(build_settings(vplan, inputs, core, parts))
     out = core_dir / "build" / "out"
     out.mkdir(parents=True, exist_ok=True)
-    (out / "shell.cfg").write_bytes(shell_cfg(core))
+    (out / "shell.cfg").write_bytes(shell_cfg(core, vplan))
     (out / "core.cfg").write_text(core_cfg(core))
     (out / "NOTICES.TXT").write_text(notices(core))
     report = [f"video: the core's own timing, pixel clock {vplan['target_hz'] / 1e6:g} MHz, "
@@ -1787,6 +1931,13 @@ def prepare(core_dir, overlays):
               f"audio: core samples at {audio['rate']} Hz, converter "
               f"{'on' if audio['converter'] else 'off'}, HDMI audio on"
               if audio["hdmi"] else "audio: analogue outputs only"]
+    second = vplan.get("second")
+    if second:
+        report.insert(1, f"video2: core frame {second['frame_hz']:.6f} Hz, "
+                      + ("no HDMI" if not vplan["hdmi"] else
+                         f"HDMI {second['mode']}, {second['h_total']} pixels a line and one more on "
+                         f"{second['extra']} lines, shown {second['scale']}x from line "
+                         f"{second['offset']}, wait line {second['wait_line']}"))
     for name, board in BOARDS.items():
         plan = plan_board(name, board, clocks, vplan)
         hdmi = plan["hdmi"]
@@ -1814,6 +1965,18 @@ def prepare(core_dir, overlays):
             report.append(f"  hdmi pixel {hdmi['pix'] / 1e6:.6f} MHz, "
                           f"{hdmi['err'] * 1e6:.1f} ppm fast: {refresh:.6f} Hz free-running, "
                           f"waits {hdmi['err'] * frame_pixels:.1f} pixels per frame")
+            if second:
+                frame_pixels = second["h_total"] * second["v_total"] + second["extra"]
+                core_pixels = vplan["target_hz"] * (1 + hdmi["err"]) / second["frame_hz"]
+                report.append(f"  second     {hdmi['pix'] / frame_pixels:.6f} Hz free-running, "
+                              f"waits {core_pixels - frame_pixels:.1f} pixels per frame")
+                # shell_hdmi_video_out: an audio sample packet waits two lines at
+                # most, and the next one must not be due by then
+                if not audio["hdmi"] and 2 * second["h_total"] + 100 > hdmi["cts"] // 12:
+                    raise ToolError(f"{name}: [video2] at {second['frame_hz']:.6f} Hz an HDMI line of "
+                                    f"{second['h_total']} pixels is too long for the packets of "
+                                    f"silence. Set [audio] hdmi = yes, or bring the two rates "
+                                    f"closer together")
             report.append(f"  hdmi audio N {hdmi['n']} CTS {hdmi['cts']}: "
                           f"{hdmi['fs']:.4f} Hz")
         # the SRAM port's rate, from the clock the PLL gives
@@ -1831,7 +1994,7 @@ def prepare(core_dir, overlays):
             "".join(f + "\n" for f in parts["constraints"].get(name, [])))
         (gen / name / "shell_clocks.vhd").write_text(
             vhdl_clocks(name, board, plan, len(clocks), src) +
-            vhdl_packets(vplan["vic"], hdmi))
+            vhdl_packets(vplan["vic"], (vplan.get("second") or vplan)["vic"], hdmi))
     text = "\n".join(report) + "\n"
     (gen / "clocks.txt").write_text(text)
     sys.stdout.write(text)

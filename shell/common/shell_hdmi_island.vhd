@@ -35,6 +35,9 @@
 -- (the low byte of the left sample, always zero) go out. A sample that
 -- arrives then waits in a register until the memory is free.
 --
+-- With two core timings the AVI InfoFrame has two forms, and i_rate picks one.
+-- PACKET_AVI_OTHER is what is different in the second.
+--
 -- i_h, i_hs and i_vs are the timing generator's position and sync levels.
 -- The outputs follow them by one clock.
 
@@ -51,6 +54,7 @@ entity shell_hdmi_island is
       i_h            : in  natural range 0 to HDMI_H_TOTAL - 1;
       i_hs           : in  std_logic;
       i_vs           : in  std_logic;
+      i_rate         : in  std_logic;   -- the core timing that the generator sends
       i_frame        : in  std_logic;   -- once per frame, in vertical blanking
 
       i_sample_valid : in  std_logic;
@@ -151,10 +155,22 @@ architecture rtl of shell_hdmi_island is
    attribute rom_style : string;
    attribute rom_style of rom_q : signal is "distributed";
 
+   function build_other return avi_rom_t is
+      variable t : avi_rom_t;
+   begin
+      for i in 0 to 31 loop
+         t(i) := PACKET_ROM(32 * PACKET_AVI + i) xor PACKET_AVI_2(i);
+      end loop;
+      return t;
+   end function;
+
+   constant PACKET_AVI_OTHER : avi_rom_t := build_other;
+
 begin
 
    k <= (i_h - P0_START) mod 32 when i_h >= P0_START and i_h < P0_START + 64 else 0;
-   rom_q <= PACKET_ROM(32 * packet + k);
+   rom_q <= PACKET_ROM(32 * packet + k) xor PACKET_AVI_OTHER(k)
+            when i_rate = '1' and packet = PACKET_AVI else PACKET_ROM(32 * packet + k);
 
    -- the queue memory: slot 0 reads over its first four pixels, a waiting
    -- sample is written at any other time

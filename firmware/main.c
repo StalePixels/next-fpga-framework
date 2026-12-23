@@ -16,6 +16,10 @@
 
 #include "mcu.h"
 
+/* The RAM is small: this is for code that runs once, or where the card does
+ * most of the waiting. */
+#define SMALL __attribute__((minsize))
+
 #define S_SCANDOUBLER 0x01u
 #define S_60HZ        0x02u
 #define S_HDMISOUND   0x04u
@@ -57,8 +61,9 @@ void *memset(void *dst, int c, unsigned n)
 uint8_t buf[512];
 static uint8_t hc;                 /* card takes block addresses */
 static uint32_t fat_lba, data_lba, spc;
+static uint32_t clusters;             /* the volume's size */
 #ifdef FILES
-static uint32_t root, clusters;       /* the root folder; the volume's size */
+static uint32_t root;                 /* the root folder */
 static uint32_t buf_lba;              /* the sector that buf holds, or 0 */
 #else
 static uint32_t fat_size, fat_count, fsinfo_lba;
@@ -109,7 +114,7 @@ static uint8_t cmd(uint8_t n, uint32_t arg, uint8_t crc)
     return r;
 }
 
-static int sd_init(void)
+SMALL static int sd_init(void)
 {
     uint32_t t;
     uint8_t r, v2 = 0;
@@ -240,7 +245,7 @@ fail:
 }
 #endif
 
-static int is_fat32(void)
+SMALL static int is_fat32(void)
 {
     static const char id[] = "FAT32   ";
     int i;
@@ -250,7 +255,7 @@ static int is_fat32(void)
     return le16(buf + 510) == 0xaa55 && le16(buf + 11) == 512;
 }
 
-static int fat_init(void)
+SMALL static int fat_init(void)
 {
     uint32_t part = 0;
     if (!read_sector(0))
@@ -264,62 +269,121 @@ static int fat_init(void)
     }
     spc = buf[13];
     fat_lba = part + le16(buf + 14);
-#ifdef FILES
     data_lba = fat_lba + buf[16] * le32(buf + 36);
     clusters = le32(buf + 32) - (data_lba - part);
     for (uint32_t s = spc; s > 1; s >>= 1)
         clusters >>= 1;
+#ifdef FILES
     root = le32(buf + 44);
-    return root;
 #else
     fat_count = buf[16];
     fat_size = le32(buf + 36);
     fsinfo_lba = part + le16(buf + 48);
-    data_lba = fat_lba + fat_count * fat_size;
-    return le32(buf + 44);
 #endif
+    return le32(buf + 44);
 }
 
 static uint32_t cluster_lba(uint32_t c) { return data_lba + (c - 2) * spc; }
 
+/* A cluster chain. Its next cluster, or one of these, which are not valid
+ * clusters: */
+#define CHAIN_END   0u
+#define CHAIN_BAD   1u                /* free, bad, off the volume, or a loop */
+#define CHAIN_ERROR 0xffffffffu       /* the card does not answer */
+
+/* A loop shows when the chain comes back to chain_mark, which moves to the
+ * cluster after 1, 2, 4, 8... steps. In a chain with a loop among its first n
+ * clusters, that is within 3 * n steps. */
+static uint32_t chain_mark, chain_steps, chain_move;
+
+static void chain_start(uint32_t c)
+{
+    chain_mark = c;
+    chain_steps = 0;
+    chain_move = 1;
+}
+
+static int valid(uint32_t c) { return c - 2 < clusters; }
+
+static uint32_t chain_next(uint32_t c)
+{
+    uint32_t lba = fat_lba + (c >> 7);
+#ifdef FILES
+    if (buf_lba != lba)               /* else buf holds it already */
+#endif
+    if (!read_sector(lba))
+        return CHAIN_ERROR;
+    c = le32(buf + ((c & 127) << 2)) & 0x0fffffffu;
+    if (c >= 0x0ffffff8u)
+        return CHAIN_END;
+    if (!valid(c) || c == chain_mark)
+        return CHAIN_BAD;
+    if (++chain_steps == chain_move) {
+        chain_mark = c;
+        chain_move <<= 1;
+    }
+    return c;
+}
+
+/* A walk through a folder's sectors. It ends in any case: at a loop, and
+ * after the 65536 entries that a FAT32 folder can have. */
+#define FOLDER_SECTORS 4096
+static uint32_t walk_cluster, walk_sector, walk_left;
+
+static void walk_start(uint32_t dir)
+{
+    walk_cluster = dir;
+    walk_sector = 0;
+    walk_left = FOLDER_SECTORS;
+    chain_start(dir);
+}
+
+/* the folder's next sector, CHAIN_END after the last, or CHAIN_ERROR */
+static uint32_t walk_next(void)
+{
+    if (walk_sector == spc) {
+        walk_cluster = chain_next(walk_cluster);
+        walk_sector = 0;
+    }
+    if (walk_cluster == CHAIN_ERROR)
+        return CHAIN_ERROR;
+    if (!valid(walk_cluster) || !walk_left--)
+        return CHAIN_END;
+    return cluster_lba(walk_cluster) + walk_sector++;
+}
+
 /* Calls fn for each entry of a directory whose short name matches pat
- * ('?' matches any character), following the directory's cluster chain,
- * until fn returns nonzero. */
+ * ('?' matches any character), until fn returns nonzero. */
 typedef int (*entry_fn)(const uint8_t *d, void *ctx);
 
 /* where the entry dir_scan last passed to its fn is */
 static uint32_t scan_lba, scan_off;
 
-static void dir_scan(uint32_t dir, const char *pat, entry_fn fn, void *ctx)
+SMALL static void dir_scan(uint32_t dir, const char *pat, entry_fn fn, void *ctx)
 {
-    uint32_t s, e;
+    uint32_t e;
     int i;
-    while (dir >= 2 && dir < 0x0ffffff8u) {
-        for (s = 0; s < spc; s++) {
-            scan_lba = cluster_lba(dir) + s;
-            if (!read_sector(scan_lba))
-                return;
-            for (e = 0; e < 512; e += 32) {
-                const uint8_t *d = buf + e;
-                if (pat == 0 && (d[0] == 0 || d[0] == 0xe5)) {
-                    scan_off = e;         /* a free entry */
-                    fn(d, ctx);
-                    return;
-                }
-                if (d[0] == 0)
-                    return;
-                if (pat == 0 || d[0] == 0xe5 || d[11] == 0x0f)
-                    continue;
-                for (i = 0; i < 11 && (pat[i] == '?' || d[i] == (uint8_t)pat[i]); i++)
-                    ;
-                scan_off = e;
-                if (i == 11 && fn(d, ctx))
-                    return;
-            }
-        }
-        if (!read_sector(fat_lba + (dir >> 7)))
+    walk_start(dir);
+    while ((scan_lba = walk_next()) != CHAIN_END) {
+        if (scan_lba == CHAIN_ERROR || !read_sector(scan_lba))
             return;
-        dir = le32(buf + ((dir & 127) << 2)) & 0x0fffffffu;
+        for (e = 0; e < 512; e += 32) {
+            const uint8_t *d = buf + e;
+            if (pat == 0 && (d[0] == 0 || d[0] == 0xe5)) {
+                scan_off = e;         /* a free entry */
+                fn(d, ctx);
+                return;
+            }
+            if (d[0] == 0)
+                return;
+            if (pat == 0 || d[0] == 0xe5 || d[11] == 0x0f)
+                continue;
+            for (i = 0; i < 11 && (pat[i] == '?' || d[i] == (uint8_t)pat[i]); i++)
+                ;
+            scan_off = e;
+            if (i == 11 && fn(d, ctx))
+                return;
+        }
     }
 }
 
@@ -340,7 +404,7 @@ static int found_fn(const uint8_t *d, void *ctx)
 
 /* Finds a short name in a directory. Returns its first cluster, or 0;
  * *size gets its length. */
-static uint32_t find(uint32_t dir, const char *name, uint32_t *size)
+SMALL static uint32_t find(uint32_t dir, const char *name, uint32_t *size)
 {
     struct found f = { 0, 0, 0, 0, 0 };
     dir_scan(dir, name, found_fn, &f);
@@ -359,6 +423,9 @@ static int list_fn(const uint8_t *d, void *ctx)
     if (d[11] & 0x18)                 /* a directory or the volume label */
         return 0;
     int i;
+    for (i = 0; i < l->n; i++)
+        if (l->g[i].cluster == entry_cluster(d))
+            return 0;                 /* read twice, in a chain with a loop */
     l->g[l->n].cluster = entry_cluster(d);
     l->g[l->n].size = le32(d + 28);
     for (i = 0; i < 8; i++)
@@ -427,7 +494,6 @@ static int load(uint32_t size)
 {
     const uint8_t *rec;
     uint32_t i, r, head, dips, total;
-    int ok;
 
     /* the header, a byte at a time, for the program as well as the CRC */
     for (i = 0; i < NCR_HEADER; i++) {
@@ -456,10 +522,9 @@ static int load(uint32_t size)
         DL_CTRL = index;
         DL_CTRL = index | 1u;
         DL_ADDR = le32(rec + 4) - 1;
-        ok = take(le32(rec + 8));
-        DL_CTRL = index;
-        if (!ok)
+        if (!take(le32(rec + 8)))
             return LOAD_READ_ERROR;
+        DL_CTRL = index;
     }
     if (!take(4))
         return LOAD_READ_ERROR;
@@ -481,6 +546,9 @@ int ncr_load(const struct game *g)
         while (spi(0xff) != 0xff && TIMER - t < MS(500))
             ;                         /* busy while the card stops */
     }
+    /* After an error the download is still on. It ends only when the card has
+     * stopped: a run that waits for the core goes on at its end. */
+    DL_CTRL = 0;
     deselect();
     return result;
 }
@@ -523,10 +591,11 @@ static int fsinfo_valid(void)
 /* takes the first free cluster from the FSInfo hint on, and marks it as a
  * one-cluster file in every FAT copy. FSInfo then gets the free cluster
  * count 0xFFFFFFFF (unknown) and the hint moves past the cluster. Returns 0
- * when there is no free cluster. */
+ * when there is no free cluster: the FAT can have entries past the volume's
+ * last cluster, which are not taken. */
 static uint32_t fat_alloc(void)
 {
-    uint32_t c = 2, last = fat_size * 128, f, sec;
+    uint32_t c = 2, last = clusters + 2, f, sec;
     if (read_sector(fsinfo_lba) && fsinfo_valid() && le32(buf + 492) >= 2 && le32(buf + 492) < last)
         c = le32(buf + 492);
     for (sec = 0xffffffffu; c < last; c++) {
@@ -569,7 +638,7 @@ int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint3
     lba = f.lba;
     off = f.off;
     c = f.cluster;
-    if (c < 2 && (c = fat_alloc()) == 0)
+    if (!valid(c) && (c = fat_alloc()) == 0)
         return 0;
     for (i = 0; i < 512; i++)
         buf[i] = i < n ? bytes[i] : 0;
@@ -591,46 +660,6 @@ int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint3
 
 #else
 /* the file picker */
-
-/* A cluster chain. Its next cluster, or one of these, which are not valid
- * clusters: */
-#define CHAIN_END   0u
-#define CHAIN_BAD   1u                /* free, bad, off the volume, or a loop */
-#define CHAIN_ERROR 0xffffffffu       /* the card does not answer */
-
-/* A loop shows when the chain comes back to chain_mark, which moves to the
- * cluster after 1, 2, 4, 8... steps. In a chain with a loop among its first n
- * clusters, that is within 3 * n steps. */
-static uint32_t chain_mark, chain_steps, chain_move;
-
-static void chain_start(uint32_t c)
-{
-    chain_mark = c;
-    chain_steps = 0;
-    chain_move = 1;
-}
-
-static int valid(uint32_t c) { return c - 2 < clusters; }
-
-/* reads the FAT only when buf does not hold the sector already */
-static uint32_t chain_next(uint32_t c)
-{
-    uint32_t lba = fat_lba + (c >> 7);
-    if (buf_lba != lba && !read_sector(lba))
-        return CHAIN_ERROR;
-    c = le32(buf + ((c & 127) << 2)) & 0x0fffffffu;
-    if (c >= 0x0ffffff8u)
-        return CHAIN_END;
-    if (!valid(c) || c == chain_mark)
-        return CHAIN_BAD;
-    if (++chain_steps == chain_move) {
-        chain_mark = c;
-        chain_move <<= 1;
-    }
-    return c;
-}
-
-#define FOLDER_SECTORS 4096           /* FAT32's limit, 65536 entries */
 
 uint8_t file_ext[3];
 uint32_t parent;
@@ -831,7 +860,7 @@ static void folder_entry(const uint8_t *d, struct part *p, const struct row *edg
 
 int folder_part(uint32_t dir, const struct row *edge, struct part *p)
 {
-    uint32_t s, e, lba, left = FOLDER_SECTORS;
+    uint32_t e, lba;
     uint8_t *d;
     int i;
 
@@ -853,25 +882,20 @@ int folder_part(uint32_t dir, const struct row *edge, struct part *p)
         if (i >= 0)
             add_row(p, i);
     }
-    chain_start(dir);
-    for (; valid(dir); dir = chain_next(dir)) {
-        lba = cluster_lba(dir);
-        for (s = 0; s < spc; s++, lba++) {
-            if (!left--)
+    walk_start(dir);
+    while ((lba = walk_next()) != CHAIN_END) {
+        d = entry_at(row_n);
+        if (lba == CHAIN_ERROR || !read_into(d, lba))
+            return 0;
+        for (e = 0; e < 16; e++, d += 32, row_n++) {
+            if (d[0] == 0)
                 return 1;
-            d = entry_at(row_n);
-            if (!read_into(d, lba))
-                return 0;
-            for (e = 0; e < 16; e++, d += 32, row_n++) {
-                if (d[0] == 0)
-                    return 1;
-                row->lba = lba;
-                row->entry = (uint8_t)e;
-                folder_entry(d, p, edge);
-            }
+            row->lba = lba;
+            row->entry = e & 15;
+            folder_entry(d, p, edge);
         }
     }
-    return dir != CHAIN_ERROR;
+    return 1;
 }
 
 /* one read of many blocks: the next n bytes of the file, from lba on */
@@ -894,7 +918,7 @@ static int take_piece(uint32_t lba, uint32_t n)
 /* The clusters that follow each other on the card are one piece. After the
  * last cluster the chain must end: one that does not is followed for as long
  * as it takes to know that it has no loop. */
-static int load(uint32_t c, uint32_t size)
+SMALL static int load(uint32_t c, uint32_t size)
 {
     uint32_t bytes = spc << 9, first, last, n, more;
     while (size) {
@@ -923,7 +947,7 @@ static int load(uint32_t c, uint32_t size)
     return LOAD_OK;
 }
 
-int file_load(uint32_t cluster, uint32_t size)
+SMALL int file_load(uint32_t cluster, uint32_t size)
 {
     int result;
     if (!size)
@@ -944,7 +968,7 @@ int file_load(uint32_t cluster, uint32_t size)
 static const char *const keys[KEYS] = { "scandoubler=", "50_60hz=", "hdmisound=", "ps2=" };
 static const uint8_t key_bit[KEYS] = { S_SCANDOUBLER, S_60HZ, S_HDMISOUND, S_PS2 };
 
-static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
+SMALL static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
 {
     uint32_t lba = cluster_lba(c), n;
     uint8_t m[KEYS];              /* key still matching this line */
@@ -981,7 +1005,7 @@ static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
     return set;
 }
 
-int main(void)
+SMALL int main(void)
 {
     uint32_t set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND | S_PS2;
     uint32_t m = 0, c, size = 0, cfg = 0, folder = 0;

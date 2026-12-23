@@ -22,6 +22,10 @@
  * a page at a time. A chosen folder opens, and a chosen file loads as a game
  * does. The picker keeps its page and row when the menu closes.
  *
+ * For a core with two refresh rates (shell.cfg), Speed comes before Reset
+ * core, with the rate that the core sends now. Select, left and right ask the
+ * core for the other one. A load lets the core decide again.
+ *
  * A loaded game with DIP switch records adds DIP switches to the menu. Its
  * settings come from its settings file, or from the game's defaults when
  * there is none, and go to the core through the download port with
@@ -46,6 +50,7 @@
 #define CFG_CORE_VERSION 2
 #define CFG_GAMES        3
 #define CFG_FILES        4       /* the extension, 3 bytes */
+#define CFG_RATES        5       /* the core's two refresh rates in Hz */
 
 /* attributes: ink bits 2..0, paper bits 5..3, bright bit 6, transparent
  * bit 7; colours as on the Spectrum */
@@ -77,10 +82,13 @@ static const uint8_t stripe_attr[5] = {
 #define LIST_TITLE "Games"
 #endif
 
-enum { ITEM_RESUME, ITEM_LIST, ITEM_DIPS, ITEM_RESET, ITEM_EXIT, ITEM_ABOUT };
+enum { ITEM_RESUME, ITEM_LIST, ITEM_DIPS, ITEM_SPEED, ITEM_RESET, ITEM_EXIT, ITEM_ABOUT };
 /* Resume names the button that does the same, at the right of the box */
-static const char *const item_text[6] = { "Resume           DRIVE", LIST_TITLE, "DIP switches", "Reset core", "Exit to Next", "About" };
-static uint8_t items[6], nitems, with_list;
+static const char *const item_text[7] = { "Resume           DRIVE", LIST_TITLE, "DIP switches", "Speed", "Reset core", "Exit to Next", "About" };
+static uint8_t items[7], nitems, with_list;
+
+static uint8_t rates[2];            /* in Hz, 0 without the record */
+static uint8_t rate_row, rate_now;  /* the rate on the screen, and its row */
 
 #ifndef FILES
 /* the loaded game and its DIP switches */
@@ -169,12 +177,34 @@ static uint8_t row_attr(int chosen)
     return chosen ? ATTR(BLACK, CYAN, 1) : ATTR(BLACK, WHITE, 1);
 }
 
+/* the rate that the core sends, at the right of the Speed row */
+static void draw_rate(uint32_t sel)
+{
+    static const uint8_t place[3] = { 100, 10, 1 };
+    uint8_t a = row_attr(rate_row == sel), c;
+    uint32_t y = box_y + 1 + rate_row, v, i;
+    rate_now = RATE & 1u;
+    v = rates[rate_now];
+    text(BOX_X + 17, y, "    Hz", a);
+    for (i = 0; i < 3; i++) {
+        for (c = '0'; v >= place[i]; v -= place[i])
+            c++;
+        if (rates[rate_now] >= place[i])
+            put(BOX_X + 17 + i, y, c, a);
+    }
+}
+
 static void draw_menu(uint32_t sel)
 {
     uint32_t i;
     box(0, nitems);
-    for (i = 0; i < nitems; i++)
+    for (i = 0; i < nitems; i++) {
         text(BOX_X + 1, row_fill(1 + i, row_attr(i == sel)), item_text[items[i]], row_attr(i == sel));
+        if (items[i] == ITEM_SPEED) {
+            rate_row = (uint8_t)i;
+            draw_rate(sel);
+        }
+    }
 }
 
 static void draw_about(void)
@@ -389,6 +419,8 @@ static void build_items(void)
     if (switches)
         items[nitems++] = ITEM_DIPS;
 #endif
+    if (rates[0])
+        items[nitems++] = ITEM_SPEED;
     items[nitems++] = ITEM_RESET;
     items[nitems++] = ITEM_EXIT;
     items[nitems++] = ITEM_ABOUT;
@@ -426,6 +458,8 @@ static void read_cfg(const uint8_t *cfg, uint32_t len)
                 name_len = copy(name, cfg + i + 2, cfg[i + 1]);
             else if (cfg[i] == CFG_CORE_VERSION)
                 version_len = copy(version, cfg + i + 2, cfg[i + 1]);
+            else if (cfg[i] == CFG_RATES && cfg[i + 1] == 2)
+                copy(rates, cfg + i + 2, 2);
 #ifdef FILES
             else if (cfg[i] == CFG_FILES && cfg[i + 1] == 3)
                 with_list = !(CONTROL & CTL_SD) && copy(file_ext, cfg + i + 2, 3);
@@ -477,6 +511,8 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                 draw_menu(sel);
             continue;
         }
+        if (open && screen == S_MENU && rates[0] && (RATE & 1u) != rate_now)
+            draw_rate(sel);
         if (!open || !pressed)
             continue;
 
@@ -488,6 +524,8 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                 draw_menu(--sel);
             } else if (pressed & IN_DOWN && sel + 1 < nitems) {
                 draw_menu(++sel);
+            } else if (items[sel] == ITEM_SPEED) {
+                RATE = RATE & 1u ? 1u : 2u;       /* the other one */
             } else if (pressed & IN_SELECT) {
                 switch (items[sel]) {
                 case ITEM_RESUME:
@@ -561,6 +599,7 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                 } else {
                     message(LIST_TITLE, "Loading");
                     CONTROL = CTL_OPEN | CTL_RESET;
+                    RATE = 0;
                     result = file_load(row->cluster, row->size);
                     if (result == LOAD_OK) {
                         open = hold = 0;
@@ -591,6 +630,7 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
             } else if (pressed & IN_SELECT && ngames) {
                 message(LIST_TITLE, "Loading");
                 CONTROL = CTL_OPEN | CTL_RESET;
+                RATE = 0;
                 switches = 0;
                 result = ncr_load(&games[gsel]);
                 if (result == LOAD_OK) {

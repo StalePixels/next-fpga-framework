@@ -27,6 +27,11 @@
                             * download port; read: bit 0 busy, bit 1 CRC is 0.
                             * The CRC starts again when the card is selected */
 
+#define RATE      REG(13)  /* read: bit 0 the core sends its second timing;
+                            * write: bits 1..0 the timing the user wants, 1 or
+                            * 2, or 0 when the core decides. It reads 0 in a
+                            * build with one timing */
+
 /* HUD memory, byte stores only */
 #define HUD       ((volatile uint8_t *)0x40000000u)
 #define HUD_TILES (HUD + 0x000)
@@ -101,8 +106,9 @@ enum { ROW_PARENT, ROW_FOLDER, ROW_FILE };
 struct row {
     uint32_t cluster, size;
     uint32_t lba;                     /* the entry's sector, */
-    uint8_t entry;                    /* and its number there */
-    uint8_t kind, len;
+    uint8_t entry : 4;                /* and its number there */
+    uint8_t kind : 4;
+    uint8_t len;
     uint8_t name[GAME_NAME];          /* tile codes, cut to the row's width */
 };
 

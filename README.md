@@ -79,6 +79,7 @@ cores/
     converter.ini       overlay: the sample rate converter on
     no-hdmi-audio.ini   overlay: HDMI audio off
     files.ini           overlay: the file picker in place of the game list
+    two-rates.ini       overlay: two refresh rates, 60 and 50 Hz
     rtl/                the core's HDL, with an 8 x 8 font (public domain)
     tests/make_tests.py test game files for the game list
 ```
@@ -101,7 +102,8 @@ A core can ask for more in `core.ini`. Each part is in the bitstream, and has it
 
 - the board's SRAM (SRAM);
 - the SD card (SD card);
-- the PS/2 port that the keyboard does not use, for a mouse (Mouse port).
+- the PS/2 port that the keyboard does not use, for a mouse (Mouse port);
+- a second refresh rate, which the core changes to while it runs (Two refresh rates).
 
 A core can also leave out VGA or HDMI (Video), and have the matrix keyboard type the symbols printed on its keys on a PC (PC symbols).
 
@@ -109,7 +111,7 @@ A core can also leave out VGA or HDMI (Video), and have the matrix keyboard type
 
 1. Copy `cores/kitchensink/` to a new folder under `cores/`, and delete its `tests/` folder.
 2. In `core.ini`, set `[core]`: the name, version and SD card folder (`dir`), the information keys for `core.cfg`, and `games = yes` if the core loads game files or `files` if it loads plain ones, such as cartridge images. Set `[clocks]`, `[video]`, `[audio]` and `[input]` for the core, and list its HDL files in `[sources]`.
-3. Replace `rtl/kitchensink.vhd` with the core's own `core_top`, with the ports in The core interface. A port the core does not use stays in the entity and is left unread, or driven to 0.
+3. Replace `rtl/kitchensink.vhd` and `rtl/core_top.vhd` with the core's own `core_top`, with the ports in The core interface. A port the core does not use stays in the entity and is left unread, or driven to 0.
 4. To turn a part on, add its section or key to `core.ini` and its ports to `core_top`. Do both: the build fails when `core.ini` asks for a part and `core_top` does not have its ports, or the other way round. For the SRAM port:
 
    ```
@@ -142,7 +144,7 @@ vivado -mode batch -source shell/boards/issue4/build.tcl -tclargs cores/kitchens
 vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchensink
 ```
 
-To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio, `files.ini` for the file picker in place of the game list. The build scripts then build that variant into the same places. An overlay can also give a core another kind of output (More than one kind in a release).
+To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio, `files.ini` for the file picker in place of the game list, `two-rates.ini` for two refresh rates. The build scripts then build that variant into the same places. An overlay can also give a core another kind of output (More than one kind in a release).
 
 When timing is not met, or a clock is over a limit of the part, the script says so and ends with an error. The bitstream and the reports are there all the same. When there is no bitstream, that is an error too.
 
@@ -155,10 +157,10 @@ The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg`, `s
 `shelltool.py prepare <core-dir> [<overlay.ini> ...]` reads `<core-dir>/core.ini`, then each overlay file in `<core-dir>` over it, and writes `<core-dir>/build/gen/`. A key in an overlay replaces the same key in `core.ini`.
 
 - `core_build_pkg.vhd`: the `core_build_pkg` package, with `CORE_CLOCKS` (the number of core clocks), `CORE_CLOCK_HZ` (their rates) and `AUDIO_SAMPLE_RATE`.
-- `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing. A build with `timing = direct` uses none of it, and one with `stored` only the HDMI mode.
+- `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing, or for both of them. A build with `timing = direct` uses none of it, and one with `stored` only the HDMI mode.
 - `shell_audio_pkg.vhd`: whether HDMI audio and the sample rate converter are in, and the rate the shell takes the core's samples at.
 - `shell_input_pkg.vhd`: the keyboard views, PC symbols, the NMI setting and the mouse port.
-- `shell_parts_pkg.vhd`: the kind of video output, and whether VGA, HDMI, the SRAM port and the SD card for the core are in the build.
+- `shell_parts_pkg.vhd`: the kind of video output, how many timings the core has, and whether VGA, HDMI, the SRAM port and the SD card for the core are in the build.
 - `shell_store_pkg.vhd`: where the frames are in the SRAM, for `timing = stored`.
 - `shell_hud_pkg.vhd`: where the HUD sits in the core's picture, for `timing = adapted`, and the core's folder name.
 - `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below, and the board's constant HDMI packets (`shell_packets_pkg`).
@@ -218,6 +220,7 @@ nmi = core
 [sources]
 files =
     rtl/kitchensink.vhd
+    rtl/core_top.vhd
 ```
 
 An option is read only from the section and key below. The tool ignores a key it does not know, so check the spelling of a new one. A value outside the ones listed, or a missing key with no default, stops the tool with an error that names the section and key.
@@ -261,6 +264,13 @@ The SRAM page in a `resource=`, `userfile=` or `config=` line is 0 to 15, and a 
 | `frames` | a byte address, such as `0x160000` | none, required with `stored` | Where the frames start in the SRAM, a multiple of 0x10000. They take 640 KB. |
 
 With `direct` and `stored` the tool does not read the two totals and the two visible sizes, so a `core.ini` can keep them for its `adapted` build. The other kinds do not read `frames`.
+
+`[video2]`: an optional section, for a core with a second timing (Two refresh rates). It needs `timing = adapted`. The pixel rate and the visible size are those of `[video]`.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `v_total` | lines | none, required in the section | The whole frame of the second timing |
+| `h_total` | pixels | `h_total` of `[video]` | The whole line of the second timing |
 
 `[audio]`: the core's audio.
 
@@ -327,6 +337,7 @@ These cannot go together, and the tool stops with an error:
 - `[video] timing = direct` and `[audio] hdmi = yes`, unless `[video] hdmi = no`
 - `[video] timing = direct` and `pixel_rate` below 25, unless `[video] hdmi = no`
 - `[video] timing = stored` and `[video] hdmi = no`, or no `[sram]` section, or `index = no`
+- `[video2]` and `[video] timing = direct` or `stored`
 - `[core] games = yes` and `[sd] core = yes`
 - `[core] files` and `[core] games = yes`
 - `[core] files` and `[sd] core = yes`
@@ -401,6 +412,10 @@ A core that asks for a part has the part's ports too. A core that does not ask f
       -- [video] index = yes, on clk(0), with R, G and B
       pix_index  : out std_logic_vector(7 downto 0);
 
+      -- [video2], on clk(0)
+      video_2     : out std_logic;
+      rate_choice : in  std_logic_vector(1 downto 0);
+
       -- [sram], on the clock it names
       sram_ready : in  std_logic;
       sram_req   : out std_logic;
@@ -425,7 +440,7 @@ A core that asks for a part has the part's ports too. A core that does not ask f
       ps2_b_dat_low : out std_logic
 ```
 
-`pix_index` is like `R`, `G` and `B` (Stored). The ports of the other parts have their own clock and their own reset behaviour:
+`pix_index` is like `R`, `G` and `B` (Stored), and Two refresh rates has `video_2` and `rate_choice`. The ports of the other parts have their own clock and their own reset behaviour:
 
 | Ports | Clock | On a core reset |
 |---|---|---|
@@ -449,10 +464,10 @@ The VGA port is RGB333: the shell takes the top three bits of each channel and s
 
 | | `adapted` | `direct` | `stored` |
 |---|---|---|---|
-| For | cores with one fixed timing, such as arcade cores | cores with timings made for a monitor, also when they change while the core runs, such as a PC with a VGA card | the same cores, for a display that does not take their timings, or with sound over HDMI |
+| For | cores with one fixed timing, such as arcade cores, or two, such as consoles for 60 and 50 Hz | cores with timings made for a monitor, also when they change while the core runs, such as a PC with a VGA card | the same cores, for a display that does not take their timings, or with sound over HDMI |
 | On the HDMI connector | HDMI: 720 × 480 or 720 × 576, the CEA-861 modes, at the core's frame rate | DVI: the core's own pixels, lines, syncs and pixel clock | HDMI: 640 × 480 at 60 Hz, a CEA-861 mode, always |
 | On VGA | the core's picture, through the scan doubler when its lines are too slow for a monitor | the same timing as on DVI | the core's own timing |
-| Core timings | one, given in `core.ini`, that the line buffer can hold | any, from a 25 MHz pixel rate up. VGA alone takes slower ones too. | any |
+| Core timings | one or two, given in `core.ini`, that the line buffer can hold | any, from a 25 MHz pixel rate up. VGA alone takes slower ones too. | any |
 | Colours | 24 bits | 24 bits | 24 bits, of 256 numbers |
 | Sound over the HDMI connector | yes, with `[audio] hdmi` | no: DVI has none | yes, with `[audio] hdmi` |
 | SRAM | none | none | 640 KB, and part of its time |
@@ -558,6 +573,49 @@ HDMI carries full 24-bit colour. It is in HDMI coding: each active line starts w
 - When the picture starts well down the HDMI frame, as 200 lines do in 480, the HDMI frame waits for a line before the core's first visible one. The shell counts HBlank to find it, so HBlank must come on every line, VBlank included. The tool picks the line, and `clocks.txt` and `shell_video_pkg.vhd` give the result.
 - When a core frame starts away from the wait point, at power-on or after a core restarts its video, the next HDMI frame starts early and is then locked.
 - When no core frame comes within 60 pixels of waiting, the HDMI frame carries on, so the display keeps a signal while a core is held in reset. The wait is short so that a core frame twice as long as it should be, which a CGA gives while a BIOS sets the mode, changes only the length of a blanking line. Each HDMI frame still has all its lines.
+
+#### Two refresh rates
+
+A core with a `[video2]` section in `core.ini` has two timings, and changes between them while it runs. A core of 342 × 262 and 342 × 313, for a console with 60 and 50 Hz games:
+
+```
+[video]
+pixel_rate = 5.3572
+h_total = 342
+v_total = 262
+h_visible = 288
+v_visible = 240
+
+[video2]
+v_total = 313
+```
+
+`core_top` then has two more ports, on `clk(0)`:
+
+- `video_2`: the core drives it to 1 while it sends the second timing. It changes at the start of VBlank. When it changes later in VBlank, the HDMI signal can take one more frame to follow.
+- `rate_choice`: what the user asks for in the HUD menu. `00` leaves it to the core, `01` asks for the first timing and `10` for the second. A core that follows it changes when it can, and shows on `video_2` what it did.
+
+What the core does at `00` is its own business. The Next's `50_60hz` setting (Machine settings) or a mark in a game file can decide it.
+
+The menu gets the item **Speed**, with the present rate beside it. The tool writes the two rates to `shell.cfg` in whole Hz for it. Changing the rate there needs no reset. Loading a file or a game puts the choice back to `00`.
+
+On HDMI, each timing has its own mode by its own frame rate, 480p from 55 Hz up and 576p below, with its own sync positions, picture place and AVI InfoFrame:
+
+- The HDMI pixel clock is the one that the first timing needs, for both. It never changes, and neither does the rate of the HDMI audio. So give the timing that matters most as the first.
+- The first timing has the standard line length. A line of the second has as many whole pixels as fit in the core's frame, and the first lines of the frame have one more pixel each until the frame is full. At 342 × 313 that is 861 pixels in place of 864, with 8 longer lines. `clocks.txt` gives the numbers.
+- The display sees another mode after a change, and most need a moment for that. The first frame after it can be a short one. HDMI is locked to the core again by the second frame of the new timing.
+- When a core frame comes at any other place than the end of the wait, the HDMI frame starts again after the data island or the preamble it is in. A line of the picture can be cut, but never a packet.
+
+VGA and the scan doubler follow the core's timing by themselves, and the HUD stays where it is.
+
+The tool stops with an error for a second timing that does not work:
+
+- A line of the second timing needs 814 pixels or more of the HDMI clock, to have room for the picture, HSync, the data island and the video preamble. The error gives the number it would get.
+- The four-line buffer has to hold each of the two timings. With a picture of 240 lines, each shown on two HDMI lines, that means 261 to 264 lines for a frame in 480p and 311 to 314 for one in 576p.
+- With HDMI audio off, a long line leaves too little time for the packets of silence.
+- Both timings have lines below 30 kHz, or both above. One scan doubler setting serves both.
+
+### The packets of adapted HDMI
 
 With HDMI audio on, each data island holds two packets. The first carries up to four audio samples, or is a null packet. The second carries audio clock regeneration (N and CTS) about once a millisecond, the AVI InfoFrame and the audio InfoFrame once a frame each, or a null packet. The AVI InfoFrame gives RGB, full range, 4:3 and the CEA video code (2 for 480p, 17 for 576p). The audio InfoFrame gives two channels.
 
@@ -783,13 +841,14 @@ The core's folder `/machines/<dir>/` holds `shell.cfg`, which the tool makes. At
 DRIVE opens and closes the menu. The arrow keys or pad directions move, and Enter or pad fire selects. Esc (BREAK on the Next's keyboard), Space or the pad's second button goes back, and back from the menu closes it. The menu is a box in the style of the ZX Spectrum 128K menu: a black title bar with the core's name and four colour stripes, the items on white and the chosen one on cyan.
 
 - **Resume**: closes the menu. It is the first item and is chosen when the menu opens. DRIVE does the same, and the line says so.
+- **Speed**: the present refresh rate, `60 Hz` or `50 Hz` for example, in the menu of a core with two (Two refresh rates). Select, left or right asks the core for the other one, without a reset. The text follows what the core sends.
 - **Reset core**: the same as a short press of RESET.
 - **Exit to Next**: reboots from flash slot 0, the same as a long hold of RESET.
 - **About**: the version of this framework, the core's name and version, and the board.
 
 While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 0, `keyb_col` reads all 1, and `ps2_key` gives no key that goes down. It still gives the keys that go up, so a key that was down when the menu opened does not stay down in the core.
 
-`shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. Type 3, with no data, puts the game list in the menu. Type 4 puts the file picker there. Its data is the extension from `[core] files` in 3 bytes, in upper case and padded with spaces, as in a FAT short name. A file has type 3 or type 4, never both. The microcontroller skips record types it does not know.
+`shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. Type 3, with no data, puts the game list in the menu. Type 4 puts the file picker there. Its data is the extension from `[core] files` in 3 bytes, in upper case and padded with spaces, as in a FAT short name. A file has type 3 or type 4, never both. Type 5 is two bytes, the rates of the first and the second timing in whole Hz, and puts Speed in the menu. The microcontroller skips record types it does not know.
 
 The HUD shows over the core's picture, so a core whose video stops while it is in reset shows no HUD while a game or a picked file loads.
 
@@ -812,6 +871,7 @@ The download port follows MiSTer:
 - `ioctl_download` is high while a load record's data comes, and `ioctl_index` is that record's index.
 - `ioctl_wr` is a one-clock pulse for each byte, with `ioctl_addr` and `ioctl_dout` valid.
 - While the core holds `ioctl_wait` high, no `ioctl_wr` comes.
+- No `ioctl_wr` comes with `ioctl_download` low. When a core holds `ioctl_wait` until the load ends with `Read error`, the byte that waited is dropped, and the next load starts with its own first byte.
 
 The bytes come about 1.28 us apart at the least. A core that needs longer for one uses `ioctl_wait`.
 
@@ -937,6 +997,8 @@ Three files in `cores/kitchensink/rtl/` are examples to copy, one for each part.
 | `mouse_pointer.vhd` | `[input] mouse = yes` | start a PS/2 mouse, also one that is plugged in later, and read its packets |
 | `typed_text.vhd` | `[input] symbols = yes`, with the `event` view | turn key events into characters and key names |
 
+`two_rates.vhd` is one more, for `[video2]`. It is the `core_top` of the build with `two-rates.ini`, in place of `core_top.vhd`. The frame has 262 lines or 312, for 59.64 or 50.08 Hz. The menu's Speed picks one, and until then the Next's `50_60hz` setting does.
+
 The SRAM test overwrites the whole SRAM after every reset.
 
 Kitchen Sink builds with the `event` and `pad` views, `symbols = yes` and `nmi = core`. It does not show the `matrix` view, which `symbols = yes` excludes, or use the SD card for the core, which the game list and the file picker exclude. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
@@ -991,6 +1053,7 @@ An `xc6slx16` has 9,112 LUTs, 32 block RAMs of 18 Kbit, 2 PLLs and 4 DCMs. What 
 | `[audio] hdmi` | 450 | 600 | 0 | |
 | `[video] vga` | 50 | 90 | 1 | |
 | `h_visible` above 512, with HDMI | 70 | 10 | 3 | |
+| `[video2]`, with HDMI audio | 70, or 10 with `[build] goal = area` | 40 | 0 | |
 | `[video] timing = stored` in place of `direct`, no HDMI audio | 2,020 | 1,540 | 8 | 1 PLL, 1 DCM, 1 clock buffer |
 | `[video] timing = direct` in place of `adapted`, 640 pixels wide, no HDMI audio | 390 fewer | 110 fewer | 7 fewer | 1 PLL, 1 DCM and 1 clock buffer fewer |
 | `[sram]`, with a small user in the core | 100 | 70 | 0 | |

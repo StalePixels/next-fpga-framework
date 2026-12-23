@@ -14,12 +14,14 @@
 --
 -- Inputs: the generator's position and syncs (i_h, i_v, i_hs_0, i_vs_0),
 -- and one clock later the picture and syncs (i_rgb_1, i_de_1, i_hs_1,
--- i_vs_1). Output: TMDS symbols for the board's serialiser.
+-- i_vs_1). i_rate is the core timing that the generator sends, and picks the
+-- AVI InfoFrame. Output: TMDS symbols for the board's serialiser.
 
 library ieee;
 use ieee.std_logic_1164.all;
 
 use work.shell_video_pkg.all;
+use work.shell_parts_pkg.all;
 use work.shell_tmds_pkg.all;
 
 entity shell_hdmi_out is
@@ -29,6 +31,7 @@ entity shell_hdmi_out is
       i_v            : in  natural range 0 to HDMI_V_TOTAL - 1;
       i_hs_0         : in  std_logic;
       i_vs_0         : in  std_logic;
+      i_rate         : in  std_logic;
       i_rgb_1        : in  std_logic_vector(23 downto 0);
       i_de_1         : in  std_logic;
       i_hs_1         : in  std_logic;
@@ -60,6 +63,27 @@ architecture rtl of shell_hdmi_out is
    signal ctl1_1   : std_logic_vector(1 downto 0);
    signal ctl2_1   : std_logic_vector(1 downto 0);
 
+   -- the line that asks for the InfoFrames: the first one after the picture.
+   -- With two core timings it is the last one before the picture, so the
+   -- display knows of a new timing before its first picture.
+   function info_line return natural is
+   begin
+      if CORE_RATES = 2 then
+         return HDMI_V_TOTAL - 1;
+      end if;
+      return HDMI_V_ACTIVE;
+   end function;
+
+   -- the pixel in that line. With two core timings the line can start late,
+   -- from pixel LATE_START of shell_hdmi, so it is one after that.
+   function info_pixel return natural is
+   begin
+      if CORE_RATES = 2 then
+         return HDMI_H_ACTIVE - 1;
+      end if;
+      return 0;
+   end function;
+
 begin
 
    -- the video preamble and guard band end the line before each active line
@@ -67,7 +91,7 @@ begin
                         i_h >= HDMI_H_TOTAL - 10 and i_h < HDMI_H_TOTAL - 2 else '0';
    vguard_0 <= '1' when (i_v = HDMI_V_TOTAL - 1 or i_v < HDMI_V_ACTIVE - 1) and
                         i_h >= HDMI_H_TOTAL - 2 else '0';
-   frame_0  <= '1' when i_v = HDMI_V_ACTIVE and i_h = 0 else '0';
+   frame_0  <= '1' when i_v = info_line and i_h = info_pixel else '0';
 
    process (i_clk)
    begin
@@ -83,6 +107,7 @@ begin
       i_h            => i_h,
       i_hs           => i_hs_0,
       i_vs           => i_vs_0,
+      i_rate         => i_rate,
       i_frame        => frame_0,
       i_sample_valid => i_sample_valid,
       i_sample_l     => i_sample_l,
@@ -132,6 +157,7 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 use work.shell_video_pkg.all;
+use work.shell_parts_pkg.all;
 use work.shell_clocks_pkg.all;
 use work.shell_packets_pkg.all;
 use work.shell_tmds_pkg.all;
@@ -141,6 +167,7 @@ entity shell_hdmi_video_out is
       i_clk    : in  std_logic;
       i_h      : in  natural range 0 to HDMI_H_TOTAL - 1;
       i_v      : in  natural range 0 to HDMI_V_TOTAL - 1;
+      i_rate   : in  std_logic;
       i_rgb_1  : in  std_logic_vector(23 downto 0);
       i_de_1   : in  std_logic;
       i_hs_1   : in  std_logic;
@@ -161,8 +188,8 @@ architecture rtl of shell_hdmi_video_out is
    --   P0 + 32 .. P0 + 33   trailing guard band
    --
    -- P0 is a multiple of 32, so the low bits of i_h are the pixel within the
-   -- packet. The line's packet is, in this order: the AVI InfoFrame on the
-   -- first line after the picture, the audio InfoFrame two lines later, an
+   -- packet. The line's packet is, in this order: the AVI InfoFrame on
+   -- avi_line, the first line after the picture, the audio InfoFrame two lines later, an
    -- audio sample packet when one is due, audio clock regeneration when it is
    -- due, or a null packet.
    constant P0     : natural := (HDMI_H_ACTIVE + 14 + 31) / 32 * 32;
@@ -183,6 +210,7 @@ architecture rtl of shell_hdmi_video_out is
    -- bit 3 is set only when all four are, so it is left out.
    subtype word_t is std_logic_vector(6 downto 0);
    type    rom_t  is array (0 to 255) of word_t;
+   type    rom32_t is array (0 to 31) of word_t;
 
    function build_rom return rom_t is
       variable t : rom_t;
@@ -209,6 +237,30 @@ architecture rtl of shell_hdmi_video_out is
    begin
       return TERC4(to_integer(unsigned'((b(2) and b(0)) & b(2) & b(1) & b(0))));
    end function;
+
+   -- the AVI InfoFrame's line. With two core timings it is the last one before
+   -- the picture, so the display knows of a new timing before its first picture.
+   function avi_line return natural is
+   begin
+      if CORE_RATES = 2 then
+         return HDMI_V_TOTAL - 1;
+      end if;
+      return HDMI_V_ACTIVE;
+   end function;
+
+   -- what is different in the second timing's AVI InfoFrame
+   function build_other return rom32_t is
+      variable t : rom32_t;
+      variable p : std_logic_vector(8 downto 0);
+   begin
+      for k in 0 to 31 loop
+         p := PACKET_ROM(32 * PACKET_AVI + k) xor PACKET_AVI_2(k);
+         t(k) := p(8) & p(6 downto 4) & p(2 downto 0);
+      end loop;
+      return t;
+   end function;
+
+   constant OTHER : rom32_t := build_other;
 
    -- packet schedule
    signal clocks    : natural range 0 to PERIOD := 0;   -- to the next audio sample packet
@@ -245,7 +297,7 @@ begin
       if rising_edge(i_clk) then
          if i_h = CHOOSE then
             packet <= to_unsigned(PACKET_NULL, 3);
-            if i_v = HDMI_V_ACTIVE then
+            if i_v = avi_line then
                packet <= to_unsigned(PACKET_AVI, 3);
             elsif i_v = HDMI_V_ACTIVE + 2 then
                packet <= to_unsigned(PACKET_AIF, 3);
@@ -294,6 +346,9 @@ begin
    begin
       if rising_edge(i_clk) then
          word_1   <= rom_q;
+         if i_rate = '1' and packet = PACKET_AVI then
+            word_1 <= rom_q xor OTHER(i_h mod 32);
+         end if;
          first_1  <= '0';
          data_1   <= '0';
          iguard_1 <= '0';
