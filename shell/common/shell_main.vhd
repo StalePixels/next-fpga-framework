@@ -675,7 +675,7 @@ begin
    -- VGA
    ------------------------------------------------------------------
 
-   gen_vga : if VGA_OUT and not (VIDEO_DIRECT or FRAME_STORE) generate
+   gen_vga : if VGA_DOUBLER generate
       vga : entity work.shell_vga
       port map (
          i_clk     => i_clk_core(0),
@@ -696,8 +696,10 @@ begin
       );
    end generate;
 
-   -- the core's own timing: its pixels and syncs, black while it blanks
-   gen_vga_direct : if VGA_OUT and (VIDEO_DIRECT or FRAME_STORE) generate
+   -- the core's own timing: its pixels and syncs, black while it blanks. A
+   -- core with VIDEO_DIRECT or FRAME_STORE gives the syncs' polarity. The
+   -- others give them active high, and VGA has them active low.
+   gen_vga_direct : if VGA_OUT and not VGA_DOUBLER generate
       process (i_clk_core(0))
       begin
          if rising_edge(i_clk_core(0)) then
@@ -711,8 +713,13 @@ begin
                   o_vga_g <= mix_g(7 downto 5);
                   o_vga_b <= mix_b(7 downto 5);
                end if;
-               o_vga_hsync_n <= hsync;
-               o_vga_vsync_n <= vsync;
+               if VIDEO_DIRECT or FRAME_STORE then
+                  o_vga_hsync_n <= hsync;
+                  o_vga_vsync_n <= vsync;
+               else
+                  o_vga_hsync_n <= not hsync;
+                  o_vga_vsync_n <= not vsync;
+               end if;
             end if;
          end if;
       end process;

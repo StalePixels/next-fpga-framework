@@ -141,6 +141,10 @@ NCR_MAGIC = b"SPNC"
 NCR_VERSION = 1
 NCR_HEADER_MAX = 512
 
+# A line rate that a VGA monitor takes as it is, in Hz. A core below it gets the
+# scan doubler.
+VGA_LINE_HZ = 30e3
+
 # HDMI audio sample rate, and the N that HDMI recommends for it
 # (128 * fs / 1000).
 HDMI_AUDIO_HZ = 48000
@@ -148,7 +152,8 @@ HDMI_AUDIO_N_REF = 128 * HDMI_AUDIO_HZ // 1000
 HDMI_AUDIO_CTS_MAX = 2 ** 20 - 1
 
 # How the picture reaches VGA and the HDMI pins, [video] timing:
-#   adapted  VGA through the scan doubler, HDMI in a CEA-861 mode
+#   adapted  VGA through the scan doubler when the core's lines are too slow for
+#            a monitor, HDMI in a CEA-861 mode
 #   direct   both with the core's own timing, DVI coding on the HDMI pins
 #   stored   VGA with the core's own timing, HDMI in a CEA-861 mode from whole
 #            frames in the SRAM
@@ -1525,15 +1530,24 @@ end package;
 """
 
 
-def vhdl_parts_pkg(vp, parts, src):
+def scan_doubler(vp, video):
+    """Whether VGA has the scan doubler: a core whose lines are too slow for a
+    VGA monitor."""
+    return (vp["vga"] and vp["timing"] == "adapted"
+            and video["pixel_rate"] / video["h_total"] < VGA_LINE_HZ)
+
+
+def vhdl_parts_pkg(vp, video, parts, src):
     flag = lambda b: "true" if b else "false"
     return f"""{HEADER.format(src=src)}
 package shell_parts_pkg is
    -- the parts in this build; one that is off is not built
    constant VGA_OUT    : boolean := {flag(vp["vga"])};
    constant HDMI_OUT   : boolean := {flag(vp["hdmi"])};
-   -- true: both outputs carry the core's own timing. false: VGA has the scan
-   -- doubler, and HDMI the line buffers and a CEA-861 mode
+   -- VGA has the scan doubler. Without it VGA carries the core's own timing
+   constant VGA_DOUBLER : boolean := {flag(scan_doubler(vp, video))};
+   -- true: both outputs carry the core's own timing. false: HDMI has the line
+   -- buffers and a CEA-861 mode
    constant VIDEO_DIRECT : boolean := {flag(vp["direct"])};
    -- true: VGA carries the core's own timing, and HDMI shows whole frames from
    -- the SRAM
@@ -1693,7 +1707,7 @@ def prepare(core_dir, overlays):
     (gen / "shell_video_pkg.vhd").write_text(vhdl_video_pkg(vplan, src))
     (gen / "shell_audio_pkg.vhd").write_text(vhdl_audio_pkg(audio, src))
     (gen / "shell_input_pkg.vhd").write_text(vhdl_input_pkg(inputs, src))
-    (gen / "shell_parts_pkg.vhd").write_text(vhdl_parts_pkg(vplan, parts, src))
+    (gen / "shell_parts_pkg.vhd").write_text(vhdl_parts_pkg(vplan, video, parts, src))
     (gen / "shell_core.vhd").write_text(vhdl_core_wrapper(video, inputs, parts, src))
     (gen / "shell_hud_pkg.vhd").write_text(vhdl_hud_pkg(video, core, src))
     (gen / "shell_store_pkg.vhd").write_text(vhdl_store_pkg(vplan, src))

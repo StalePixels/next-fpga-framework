@@ -87,7 +87,7 @@ A build writes everything into the core's `build/` directory, which git ignores.
 A core is one `core_top` entity with MiSTer-style signals, a `core.ini` build description, and its HDL files. From those the shell gives it, on each board:
 
 - its clocks, from the 50 MHz board clock (The preprocessing tool);
-- VGA, with the scan doubler, and frame-locked HDMI with audio, or one of the two other kinds of output (Video, Audio);
+- VGA, with a scan doubler for a 15 kHz core, and frame-locked HDMI with audio, or one of the two other kinds of output (Video, Audio);
 - the analogue audio outputs (Audio);
 - two pads and the matrix and PS/2 keyboards, through the views it asks for (Input);
 - the Next's machine settings (Machine settings);
@@ -445,7 +445,7 @@ The VGA port is RGB333: the shell takes the top three bits of each channel and s
 |---|---|---|---|
 | For | cores with one fixed timing, such as arcade cores | cores with timings made for a monitor, also when they change while the core runs, such as a PC with a VGA card | the same cores, for a display that does not take their timings, or with sound over HDMI |
 | On the HDMI connector | HDMI: 720 × 480 or 720 × 576, the CEA-861 modes, at the core's frame rate | DVI: the core's own pixels, lines, syncs and pixel clock | HDMI: 640 × 480 at 60 Hz, a CEA-861 mode, always |
-| On VGA | the core's picture through the scan doubler, or as it is with the Next's `scandoubler` off | the same timing as on DVI | the core's own timing |
+| On VGA | the core's picture, through the scan doubler when its lines are too slow for a monitor | the same timing as on DVI | the core's own timing |
 | Core timings | one, given in `core.ini`, that the line buffer can hold | any, from a 25 MHz pixel rate up. VGA alone takes slower ones too. | any |
 | Colours | 24 bits | 24 bits | 24 bits, of 256 numbers |
 | Sound over the HDMI connector | yes, with `[audio] hdmi` | no: DVI has none | yes, with `[audio] hdmi` |
@@ -537,7 +537,9 @@ The port works as in SRAM below, and waits longer:
 
 ### Adapted on VGA
 
-The scan doubler follows the Next's `scandoubler` setting (see Machine settings). When on, it stores each line and sends it twice at twice the pixel rate, so 15 kHz video leaves the VGA port at 31 kHz with the same frame rate. A line holds up to 1024 pixels, blanking included. When off, the VGA port carries the core's video at its own line rate. VGA syncs are active low.
+A core with a line rate, `pixel_rate` / `h_total`, of 30 kHz or more is ready for a VGA monitor, such as one that turns an upright game's picture. VGA carries it as it is, and there is no scan doubler in the build.
+
+A slower core gets the scan doubler, which follows the Next's `scandoubler` setting (see Machine settings). When on, it stores each line and sends it twice at twice the pixel rate, so 15 kHz video leaves the VGA port at 31 kHz with the same frame rate. A line holds up to 1024 pixels, blanking included. When off, the VGA port carries the core's video at its own line rate. VGA syncs are active low.
 
 ### Adapted on HDMI
 
@@ -737,7 +739,7 @@ The shell's microcontroller reads the Next's machine settings from `/machines/ne
 
 | Bit | Meaning |
 |---|---|
-| 0 | `scandoubler`: 1 turns the VGA scan doubler on. With `timing = direct` and `stored` the shell only passes it on. |
+| 0 | `scandoubler`: 1 turns the VGA scan doubler on. In a build with no scan doubler the shell only passes it on. |
 | 1 | `50_60hz`: 0 for 50 Hz, 1 for 60 Hz. The shell only passes it on. |
 | 2 | `hdmisound`: 0 mutes HDMI audio |
 | 3 | 1 when an SD card answered |
