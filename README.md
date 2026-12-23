@@ -392,7 +392,7 @@ Every core has these ports. All are synchronous to `clk(0)`, whatever other cloc
 | Port | Meaning |
 |---|---|
 | `clk` | The clocks of `[clocks]`, in order. They run before `reset` goes low. |
-| `reset` | 1 while the clocks start, for 2 ms after a short press of RESET, for 20 ms after the HUD's Reset core, and while a game file or a picked file loads |
+| `reset` | 1 while the clocks start, for 2 ms after a short press of RESET, for 20 ms after the HUD's Reset core, while a game file or a picked file loads, and after a load that failed until one works |
 | `ce_pix` | 1 for one clock in every (`clk(0)` rate / `pixel_rate`) |
 | `R`, `G`, `B` | Colour. A core with fewer bits ties the low bits to 0. |
 | `HSync`, `VSync` | Active high. With `timing = direct` or `stored`, the levels the display gets. |
@@ -861,7 +861,7 @@ A game is one `.ncr` file in the core's folder. With the game list on, the menu 
 - `Bad file`: the header is wrong, or the file's length is not what the header says.
 - `CRC error`: a byte in the file is wrong, or the file is not contiguous on the card.
 
-After an error the core stays in reset until a load works or Reset core.
+After an error the core stays in reset until a load works. Reset core and RESET do not let it go, because a core cannot tell a part of a file from a whole one.
 
 A file must be contiguous on the card: the shell reads its sectors in order from its first cluster. The CRC catches a file that is not.
 
@@ -948,7 +948,7 @@ A plain file has no CRC, so the shell cannot see a wrong byte in it. The errors 
 - `Read error`: as for a game file. A folder that the card does not give shows it too.
 - `Bad file`: the file is empty, or its cluster chain ends early or is not valid.
 
-After an error the core stays in reset until a load works or Reset core.
+After an error the core stays in reset until a load works. Reset core and RESET do not let it go, because a core cannot tell a part of a file from a whole one.
 
 A build with the file picker has no game list and no DIP switches, and the core cannot have the SD card.
 

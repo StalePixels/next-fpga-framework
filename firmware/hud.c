@@ -13,8 +13,8 @@
  * With the game list on (shell.cfg), Games comes next: the game
  * files in the core's folder, by the names inside them. Choosing one loads
  * it with the core held in reset. After an error the core stays in reset
- * until a load works or Reset core. When the core has the SD card, there is
- * no game list.
+ * until a load works, also after Reset core: it cannot tell a part of a file
+ * from a whole one. When the core has the SD card, there is no game list.
  *
  * A program compiled with FILES has the file picker in the game list's
  * place, and no DIP switches. Files lists a folder of the card, the core's
@@ -513,7 +513,8 @@ void hud_cfg(const uint8_t *cfg, uint32_t len, uint32_t folder)
     }
 }
 
-static uint32_t open, hold;         /* the menu is open; the core stays in reset */
+static uint32_t open, hold;         /* the menu is open; a load failed, so the core
+                                     * stays in reset until one works */
 
 /* loads the chosen file or game */
 static void load_chosen(void)
@@ -568,7 +569,7 @@ static void menu_key(uint32_t pressed)
         show_first(S_DIPS);
 #endif
     } else if (item == ITEM_RESET) {
-        open = hold = 0;
+        open = 0;
         CONTROL = CTL_RESET;
         wait(MS(20));
     } else if (item == ITEM_EXIT) {
