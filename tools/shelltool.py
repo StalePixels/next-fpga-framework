@@ -102,6 +102,7 @@ SHELL_CFG_VERSION = 1
 CFG_CORE_NAME = 1      # the core's name, tile codes
 CFG_CORE_VERSION = 2   # the core's version, tile codes
 CFG_GAMES = 3          # the HUD has the game list; no data
+CFG_FILES = 4          # the HUD has the file picker; the extension, as in a FAT short name
 
 # core.cfg: the information keys the Next firmware's core screen shows, from
 # [core] keys of the same names. The lines of [core] firmware follow them.
@@ -362,6 +363,21 @@ def read_core(core_dir, overlays):
         raise ToolError(f"{path}: [core] games = yes and [sd] core = yes: the game list "
                         f"needs the SD card for the microcontroller, so a core can "
                         f"have one of the two")
+    core["files"] = None
+    if "files" in ini["core"]:
+        value = ini["core"]["files"].strip()
+        if not (1 <= len(value) <= 3 and value.isascii() and value.isalnum()):
+            raise ToolError(f"{path}: [core] files must be one file name extension, 1 to 3 "
+                            f"letters or digits with no dot")
+        if core["games"]:
+            raise ToolError(f"{path}: [core] files = {value} and games = yes: the "
+                            f"microcontroller's RAM holds the file picker or the game list, "
+                            f"so a core can have one of the two")
+        if parts["sd"]:
+            raise ToolError(f"{path}: [core] files = {value} and [sd] core = yes: the file "
+                            f"picker needs the SD card for the microcontroller, so a core "
+                            f"can have one of the two")
+        core["files"] = value.upper()
     core["firmware"] = [line for line in ini["core"].get("firmware", "").splitlines() if line]
     for line in core["firmware"]:
         key, _, value = line.partition("=")
@@ -497,6 +513,8 @@ def shell_cfg(core):
         data += bytes([kind, len(tiles)]) + tiles
     if core["games"]:
         data += bytes([CFG_GAMES, 0])
+    if core["files"]:
+        data += bytes([CFG_FILES, 3]) + core["files"].ljust(3).encode("ascii")
     data += bytes([0])
     return bytes(data)
 
@@ -1723,7 +1741,7 @@ def build_settings(vp, inputs, core, parts):
     on = [name for name, flag in (("vga", vp["vga"]), ("hdmi", vp["hdmi"]),
                                   ("direct", vp["direct"]), ("stored", vp["stored"]),
                                   ("sram", parts["sram"] is not None), ("sd", parts["sd"]),
-                                  ("mouse", inputs["mouse"])) if flag]
+                                  ("mouse", inputs["mouse"]), ("files", core["files"])) if flag]
     lines = [f"part {name}" for name in on]
     lines += [f"dir {core['dir']}", f"order {parts['order']}", f"effort {parts['effort']}"]
     if parts["goal"] != "speed":

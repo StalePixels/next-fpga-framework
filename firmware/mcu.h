@@ -60,9 +60,18 @@ extern const uint8_t font[96][8];
 /* the card sector buffer */
 extern uint8_t buf[512];
 
+#define LIST_ROWS 12u                 /* a list's rows shown at once */
+#define GAME_NAME 22                  /* the characters of a name in a row */
+
+#define LOAD_OK         0
+#define LOAD_READ_ERROR 1
+#define LOAD_BAD_FILE   2
+#define LOAD_CRC_ERROR  3
+
+#ifndef FILES
+
 /* a game file in the core's folder */
 #define NCR_HEADER 512
-#define GAME_NAME 22
 struct game {
     uint32_t cluster, size;
     uint8_t name_len;
@@ -74,11 +83,6 @@ struct game {
  * returns how many */
 int ncr_list(uint32_t dir, struct game *g, int max);
 
-#define LOAD_OK         0
-#define LOAD_READ_ERROR 1
-#define LOAD_BAD_FILE   2
-#define LOAD_CRC_ERROR  3
-
 /* loads a game file through the download port; dip_raw then holds its DIP
  * switch records, dip_records of them */
 int ncr_load(const struct game *g);
@@ -89,6 +93,46 @@ extern uint32_t dip_records;
  * (0 when there is no file of that size), or write them, creating the file */
 int dip_read(uint32_t folder, const struct game *g, uint8_t *bytes, uint32_t n);
 int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint32_t n);
+
+#else
+
+/* the file picker: a row of a folder. The kinds are in the order they show */
+enum { ROW_PARENT, ROW_FOLDER, ROW_FILE };
+struct row {
+    uint32_t cluster, size;
+    uint32_t lba;                     /* the entry's sector, */
+    uint8_t entry;                    /* and its number there */
+    uint8_t kind, len;
+    uint8_t name[GAME_NAME];          /* tile codes, cut to the row's width */
+};
+
+/* a part of a folder: the rows that one scan of it keeps, as many whole
+ * pages of the screen as fit in the RAM */
+#define PART_ROWS 48
+struct part {
+    struct row row[PART_ROWS + 1];    /* in no order, with one to spare */
+    uint8_t order[PART_ROWS + 1];     /* the rows' places in row, from the edge
+                                       * on: when up is set, the last row on
+                                       * the screen comes first */
+    uint8_t n;
+    uint8_t up;                       /* the rows before the edge, not after */
+    uint8_t more;                     /* there are rows past these */
+};
+
+/* the extension of the files that show, as in a short name */
+extern uint8_t file_ext[3];
+
+/* Reads the folder at cluster dir once and fills p with the rows next to
+ * edge, on the side that p->up gives; with no edge, the folder's first rows.
+ * parent then has the cluster of the folder's own folder. Returns 0 on a
+ * read error. */
+int folder_part(uint32_t dir, const struct row *edge, struct part *p);
+extern uint32_t parent;
+
+/* loads a file through the download port, with ioctl_index 0 */
+int file_load(uint32_t cluster, uint32_t size);
+
+#endif
 
 /* runs the HUD with the core's shell.cfg (len bytes, in buf) and the
  * core's folder; does not return */

@@ -16,6 +16,12 @@
  * until a load works or Reset core. When the core has the SD card, there is
  * no game list.
  *
+ * A program compiled with FILES has the file picker in the game list's
+ * place, and no DIP switches. Files lists a folder of the card, the core's
+ * own at first: its folders and its files with the extension from shell.cfg,
+ * a page at a time. A chosen folder opens, and a chosen file loads as a game
+ * does. The picker keeps its page and row when the menu closes.
+ *
  * A loaded game with DIP switch records adds DIP switches to the menu. Its
  * settings come from its settings file, or from the game's defaults when
  * there is none, and go to the core through the download port with
@@ -39,6 +45,7 @@
 #define CFG_CORE_NAME    1
 #define CFG_CORE_VERSION 2
 #define CFG_GAMES        3
+#define CFG_FILES        4       /* the extension, 3 bytes */
 
 /* attributes: ink bits 2..0, paper bits 5..3, bright bit 6, transparent
  * bit 7; colours as on the Spectrum */
@@ -55,7 +62,6 @@
 
 #define BOX_X   4u          /* the box: 24 cells wide */
 #define BOX_W   24u
-#define LIST_ROWS 12u       /* game list rows shown at once */
 #define MAX_GAMES 32
 #define TEXT_MAX  24u       /* longest name kept from shell.cfg */
 
@@ -65,11 +71,18 @@ static const uint8_t stripe_attr[5] = {
     ATTR(CYAN, GREEN, 1), ATTR(BLACK, CYAN, 1)
 };
 
-enum { ITEM_RESUME, ITEM_GAMES, ITEM_DIPS, ITEM_RESET, ITEM_EXIT, ITEM_ABOUT };
-/* Resume names the button that does the same, at the right of the box */
-static const char *const item_text[6] = { "Resume           DRIVE", "Games", "DIP switches", "Reset core", "Exit to Next", "About" };
-static uint8_t items[6], nitems, with_games;
+#ifdef FILES
+#define LIST_TITLE "Files"
+#else
+#define LIST_TITLE "Games"
+#endif
 
+enum { ITEM_RESUME, ITEM_LIST, ITEM_DIPS, ITEM_RESET, ITEM_EXIT, ITEM_ABOUT };
+/* Resume names the button that does the same, at the right of the box */
+static const char *const item_text[6] = { "Resume           DRIVE", LIST_TITLE, "DIP switches", "Reset core", "Exit to Next", "About" };
+static uint8_t items[6], nitems, with_list;
+
+#ifndef FILES
 /* the loaded game and its DIP switches */
 #define DIP_DEFAULTS 0
 #define DIP_SWITCH   1
@@ -78,13 +91,22 @@ static struct game loaded;
 static uint32_t dip_bytes, switches;
 static uint8_t dip_cur[8], dip_edit[8];
 static const char *const dip_actions[3] = { "Save", "Exit", "Cancel" };
+#endif
 
 static uint8_t name[TEXT_MAX], version[TEXT_MAX];
 static uint32_t name_len, version_len;
 static uint32_t box_y;              /* the box's title row */
 
+#ifdef FILES
+static struct part part;
+static uint32_t folder_now;         /* the folder that part is of */
+static uint32_t file_sel;           /* the chosen row, */
+static uint32_t file_top;           /* and the first on the screen, in part */
+static uint8_t before, after;       /* the folder has rows past part */
+#else
 static struct game games[MAX_GAMES];
 static int ngames;
+#endif
 
 static void wait_ms(uint32_t n)
 {
@@ -167,10 +189,11 @@ static void draw_about(void)
     put(BOX_X + 7, box_y + 3, (uint8_t)('0' + BOARD), a);
 }
 
+#ifndef FILES
 static void draw_games(uint32_t sel, uint32_t top)
 {
     uint32_t i, rows = ngames < (int)LIST_ROWS ? (uint32_t)ngames : LIST_ROWS;
-    box("Games", rows ? rows : 1);
+    box(LIST_TITLE, rows ? rows : 1);
     if (!ngames)
         text(BOX_X + 1, box_y + 1, "Empty", ATTR(BLACK, WHITE, 1));
     for (i = 0; i < rows; i++) {
@@ -179,6 +202,7 @@ static void draw_games(uint32_t sel, uint32_t top)
         codes(BOX_X + 1, row_fill(1 + i, a), g->name, g->name_len, BOX_W - 2, a);
     }
 }
+#endif
 
 static void message(const char *title, const char *t)
 {
@@ -186,6 +210,65 @@ static void message(const char *title, const char *t)
     text(BOX_X + 1, box_y + 1, t, ATTR(BLACK, WHITE, 1));
 }
 
+#ifdef FILES
+/* row i of part, in the order they show */
+static const struct row *part_row(uint32_t i)
+{
+    return &part.row[part.order[part.up ? part.n - 1 - i : i]];
+}
+
+/* draws the page of part that has the chosen row */
+static void draw_files(void)
+{
+    uint32_t i, c, rows;
+    while (file_sel < file_top)
+        file_top -= LIST_ROWS;
+    while (file_sel >= file_top + LIST_ROWS)
+        file_top += LIST_ROWS;
+    rows = part.n - file_top < LIST_ROWS ? part.n - file_top : LIST_ROWS;
+    box(LIST_TITLE, rows ? rows : 1);
+    if (!rows)
+        text(BOX_X + 1, box_y + 1, "Empty", ATTR(BLACK, WHITE, 1));
+    for (i = 0; i < rows; i++) {
+        const struct row *r = part_row(file_top + i);
+        uint8_t a = row_attr(file_top + i == file_sel);
+        uint32_t y = row_fill(1 + i, a);
+        c = codes(BOX_X + 1, y, r->name, r->len, r->kind == ROW_FOLDER ? BOX_W - 3 : BOX_W - 2, a);
+        if (r->kind == ROW_FOLDER)
+            put(c, y, '/', a);
+    }
+}
+
+enum { PART_FIRST, PART_NEXT, PART_PREVIOUS };
+
+/* Reads the folder's first part, or the one after or before the chosen row,
+ * which is then the last or first of its part, and draws a page of it. A part
+ * starts a whole number of parts from the folder's first row, so the one
+ * before is always full. Returns 0 on a read error: folder_now then stays,
+ * and its first part is read again the next time. */
+static int show_part(uint32_t folder, uint32_t which)
+{
+    struct row edge;
+    int ok;
+    if (which)
+        edge = *part_row(file_sel);
+    message(LIST_TITLE, "Reading");
+    part.up = which == PART_PREVIOUS;
+    ok = folder_part(folder, which ? &edge : 0, &part);
+    file_top = 0;
+    file_sel = part.up && part.n ? part.n - 1u : 0;
+    before = part.up ? part.more : which == PART_NEXT;
+    after = part.up || part.more;
+    if (!ok) {
+        part.n = 0;
+        message(LIST_TITLE, "Read error");
+        return 0;
+    }
+    folder_now = folder;
+    draw_files();
+    return 1;
+}
+#else
 /* DIP switch records: the i-th switch record's data */
 static const uint8_t *switch_rec(uint32_t i)
 {
@@ -294,15 +377,18 @@ static void draw_dips(uint32_t sel, uint32_t top)
         }
     }
 }
+#endif
 
 static void build_items(void)
 {
     nitems = 0;
     items[nitems++] = ITEM_RESUME;
-    if (with_games)
-        items[nitems++] = ITEM_GAMES;
+    if (with_list)
+        items[nitems++] = ITEM_LIST;
+#ifndef FILES
     if (switches)
         items[nitems++] = ITEM_DIPS;
+#endif
     items[nitems++] = ITEM_RESET;
     items[nitems++] = ITEM_EXIT;
     items[nitems++] = ITEM_ABOUT;
@@ -340,25 +426,37 @@ static void read_cfg(const uint8_t *cfg, uint32_t len)
                 name_len = copy(name, cfg + i + 2, cfg[i + 1]);
             else if (cfg[i] == CFG_CORE_VERSION)
                 version_len = copy(version, cfg + i + 2, cfg[i + 1]);
+#ifdef FILES
+            else if (cfg[i] == CFG_FILES && cfg[i + 1] == 3)
+                with_list = !(CONTROL & CTL_SD) && copy(file_ext, cfg + i + 2, 3);
+#else
             else if (cfg[i] == CFG_GAMES)
-                with_games = !(CONTROL & CTL_SD);
+                with_list = !(CONTROL & CTL_SD);
+#endif
             i += 2 + cfg[i + 1];
         }
     }
     build_items();
 }
 
-enum { S_MENU, S_ABOUT, S_GAMES, S_MESSAGE, S_DIPS };
+enum { S_MENU, S_ABOUT, S_LIST, S_MESSAGE, S_DIPS };
 
 void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
 {
     static const char *const errors[4] = { "", "Read error", "Bad file", "CRC error" };
     uint32_t last = 0, held = 0, in, stable, pressed;
-    uint32_t open = 0, hold = 0, screen = S_MENU, sel = 0, gsel = 0, gtop = 0;
-    uint32_t dsel = 0, dtop = 0, i;
+    uint32_t open = 0, hold = 0, screen = S_MENU, sel = 0;
+#ifdef FILES
+    const struct row *row;
+#else
+    uint32_t gsel = 0, gtop = 0, dsel = 0, dtop = 0, i;
+#endif
     int result;
 
     read_cfg(cfg, len);
+#ifdef FILES
+    folder_now = folder;
+#endif
     load_font();
     for (;;) {
         CONTROL = (open ? CTL_OPEN : 0) | (hold ? CTL_RESET : 0);
@@ -395,11 +493,20 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                 case ITEM_RESUME:
                     open = 0;
                     break;
-                case ITEM_GAMES:
-                    message("Games", "Reading");
+#ifdef FILES
+                case ITEM_LIST:
+                    screen = S_LIST;
+                    if (part.n)
+                        draw_files();
+                    else if (!show_part(folder_now, PART_FIRST))
+                        screen = S_ABOUT;     /* select or back: the menu */
+                    break;
+#else
+                case ITEM_LIST:
+                    message(LIST_TITLE, "Reading");
                     ngames = ncr_list(folder, games, MAX_GAMES);
                     gsel = gtop = 0;
-                    screen = S_GAMES;
+                    screen = S_LIST;
                     draw_games(gsel, gtop);
                     break;
                 case ITEM_DIPS:
@@ -409,6 +516,7 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                     screen = S_DIPS;
                     draw_dips(dsel, dtop);
                     break;
+#endif
                 case ITEM_RESET:
                     open = hold = 0;
                     CONTROL = CTL_RESET;
@@ -430,7 +538,45 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                 draw_menu(sel);
             }
             break;
-        case S_GAMES:
+#ifdef FILES
+        case S_LIST:
+            result = 1;
+            if (pressed & IN_BACK) {
+                screen = S_MENU;
+                draw_menu(sel);
+            } else if (pressed & IN_UP && file_sel > 0) {
+                file_sel--;
+                draw_files();
+            } else if (pressed & IN_UP && before) {
+                result = show_part(folder_now, PART_PREVIOUS);
+            } else if (pressed & IN_DOWN && file_sel + 1 < part.n) {
+                file_sel++;
+                draw_files();
+            } else if (pressed & IN_DOWN && after) {
+                result = show_part(folder_now, PART_NEXT);
+            } else if (pressed & IN_SELECT && part.n) {
+                row = part_row(file_sel);
+                if (row->kind != ROW_FILE) {
+                    result = show_part(row->kind == ROW_PARENT ? parent : row->cluster, PART_FIRST);
+                } else {
+                    message(LIST_TITLE, "Loading");
+                    CONTROL = CTL_OPEN | CTL_RESET;
+                    result = file_load(row->cluster, row->size);
+                    if (result == LOAD_OK) {
+                        open = hold = 0;
+                    } else {
+                        hold = 1;
+                        screen = S_MESSAGE;
+                        message(LIST_TITLE, errors[result]);
+                    }
+                    break;
+                }
+            }
+            if (!result)
+                screen = S_ABOUT;             /* select or back: the menu */
+            break;
+#else
+        case S_LIST:
             if (pressed & IN_BACK) {
                 screen = S_MENU;
                 draw_menu(sel);
@@ -443,7 +589,7 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                     gtop = gsel - LIST_ROWS + 1;
                 draw_games(gsel, gtop);
             } else if (pressed & IN_SELECT && ngames) {
-                message("Games", "Loading");
+                message(LIST_TITLE, "Loading");
                 CONTROL = CTL_OPEN | CTL_RESET;
                 switches = 0;
                 result = ncr_load(&games[gsel]);
@@ -454,7 +600,7 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
                 } else {
                     hold = 1;
                     screen = S_MESSAGE;
-                    message("Games", errors[result]);
+                    message(LIST_TITLE, errors[result]);
                 }
                 build_items();
             }
@@ -494,10 +640,15 @@ void hud_run(const uint8_t *cfg, uint32_t len, uint32_t folder)
             }
             draw_dips(dsel, dtop);
             break;
+#endif
         default:
             if (pressed & (IN_SELECT | IN_BACK)) {
-                screen = S_GAMES;
+                screen = S_LIST;
+#ifdef FILES
+                draw_files();
+#else
                 draw_games(gsel, gtop);
+#endif
             }
         }
     }

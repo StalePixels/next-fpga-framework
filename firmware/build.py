@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: microcontroller program build
 # SPDX-License-Identifier: MPL-2.0
-"""Builds the microcontroller program and writes it as the initial contents
-of the microcontroller's RAM, shell/common/shell_mcu_program_pkg.vhd. The
-shell's version, shown in the HUD's About, comes from VERSION.
+"""Builds the microcontroller's two programs and writes each as the initial
+contents of the microcontroller's RAM, in shell/common/. The package in both
+files is shell_mcu_program_pkg, and a build of the shell uses one of them:
+
+    shell_mcu_program_pkg.vhd        the game list and the DIP switches
+    shell_mcu_program_files_pkg.vhd  the file picker (compiled with FILES)
+
+The shell's version, shown in the HUD's About, comes from VERSION.
 
     build.py
 
@@ -20,7 +25,8 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE.parent / "shell" / "common" / "shell_mcu_program_pkg.vhd"
+COMMON = HERE.parent / "shell" / "common"
+PROGRAMS = {"shell_mcu_program_pkg.vhd": [], "shell_mcu_program_files_pkg.vhd": ["-DFILES"]}
 VERSION = HERE.parent / "VERSION"
 SOURCES = ["start.S", "main.c", "hud.c", "font.c"]
 RAM_BYTES = 16384
@@ -35,15 +41,12 @@ def tool(env, name):
     return path
 
 
-def main():
-    clang = tool("CLANG", "clang")
-    lld = tool("LLD", "ld.lld")
-    objcopy = tool("OBJCOPY", "llvm-objcopy")
+def build(clang, lld, objcopy, out, defines):
     version = VERSION.read_text().strip()
     with tempfile.TemporaryDirectory() as tmp:
         elf = pathlib.Path(tmp) / "program.elf"
         image = pathlib.Path(tmp) / "program.bin"
-        subprocess.run([clang, *FLAGS, f'-DSHELL_VERSION="{version}"',
+        subprocess.run([clang, *FLAGS, *defines, f'-DSHELL_VERSION="{version}"',
                         f"--ld-path={lld}", "-T", str(HERE / "link.ld"),
                         "-o", str(elf), *[str(HERE / s) for s in SOURCES]], check=True)
         subprocess.run([objcopy, "-O", "binary", str(elf), str(image)], check=True)
@@ -75,8 +78,16 @@ package shell_mcu_program_pkg is"""]
             lines.append("      " + ", ".join(row[i:i + 12]) + ",")
         lines.append("      others => x\"00\");")
     lines.append("end package;\n")
-    OUT.write_text("\n".join(lines))
-    print(f"{len(data)} bytes of {RAM_BYTES}: wrote {OUT}")
+    out.write_text("\n".join(lines))
+    print(f"{len(data)} bytes of {RAM_BYTES}: wrote {out}")
+
+
+def main():
+    clang = tool("CLANG", "clang")
+    lld = tool("LLD", "ld.lld")
+    objcopy = tool("OBJCOPY", "llvm-objcopy")
+    for name, defines in PROGRAMS.items():
+        build(clang, lld, objcopy, COMMON / name, defines)
 
 
 if __name__ == "__main__":

@@ -52,6 +52,8 @@ shell/
     shell_sram.vhd        the core's SRAM port
     shell_sd.vhd          the SD card's handover to the core
     shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
+    shell_mcu_program_files_pkg.vhd  the same package, with the program that has the
+                          file picker
   third_party/          files of others, copied unchanged: the HDMI serialisers
     serv/                 SERV
   serv_ise/             ISE copy of the SERV file that uses $clog2 (tools/serv_ise.py)
@@ -76,6 +78,7 @@ cores/
     core.ini            build description
     converter.ini       overlay: the sample rate converter on
     no-hdmi-audio.ini   overlay: HDMI audio off
+    files.ini           overlay: the file picker in place of the game list
     rtl/                the core's HDL, with an 8 x 8 font (public domain)
     tests/make_tests.py test game files for the game list
 ```
@@ -91,7 +94,7 @@ A core is one `core_top` entity with MiSTer-style signals, a `core.ini` build de
 - the analogue audio outputs (Audio);
 - two pads and the matrix and PS/2 keyboards, through the views it asks for (Input);
 - the Next's machine settings (Machine settings);
-- the HUD menu, game files loaded through the download port, and DIP switches (HUD, Game files, DIP switches);
+- the HUD menu, game files loaded through the download port, and DIP switches (HUD, Game files, DIP switches), or a picker for plain files from anywhere on the card (File picker);
 - RESET, and the reboot to the Next (RESET).
 
 A core can ask for more in `core.ini`. Each part is in the bitstream, and has its ports on `core_top`, only when a core asks for it:
@@ -105,7 +108,7 @@ A core can also leave out VGA or HDMI (Video), and have the matrix keyboard type
 ## Starting a new core
 
 1. Copy `cores/kitchensink/` to a new folder under `cores/`, and delete its `tests/` folder.
-2. In `core.ini`, set `[core]`: the name, version and SD card folder (`dir`), the information keys for `core.cfg`, and `games = yes` if the core loads game files. Set `[clocks]`, `[video]`, `[audio]` and `[input]` for the core, and list its HDL files in `[sources]`.
+2. In `core.ini`, set `[core]`: the name, version and SD card folder (`dir`), the information keys for `core.cfg`, and `games = yes` if the core loads game files or `files` if it loads plain ones, such as cartridge images. Set `[clocks]`, `[video]`, `[audio]` and `[input]` for the core, and list its HDL files in `[sources]`.
 3. Replace `rtl/kitchensink.vhd` with the core's own `core_top`, with the ports in The core interface. A port the core does not use stays in the entity and is left unread, or driven to 0.
 4. To turn a part on, add its section or key to `core.ini` and its ports to `core_top`. Do both: the build fails when `core.ini` asks for a part and `core_top` does not have its ports, or the other way round. For the SRAM port:
 
@@ -139,7 +142,7 @@ vivado -mode batch -source shell/boards/issue4/build.tcl -tclargs cores/kitchens
 vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchensink
 ```
 
-To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio. The build scripts then build that variant into the same places. An overlay can also give a core another kind of output (More than one kind in a release).
+To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio, `files.ini` for the file picker in place of the game list. The build scripts then build that variant into the same places. An overlay can also give a core another kind of output (More than one kind in a release).
 
 When timing is not met, or a clock is over a limit of the part, the script says so and ends with an error. The bitstream and the reports are there all the same. When there is no bitstream, that is an error too.
 
@@ -163,7 +166,7 @@ The bitstreams land in `cores/kitchensink/build/out/`, beside the `core.cfg`, `s
 - `issue2/constraints.txt` and the same for `issue4` and `issue5`: the core's constraint files for that board.
 - `shell_core.vhd`: the `shell_core` entity, which the shell instantiates. It connects the shell to the ports this core's `core_top` has.
 - `sources.txt` and `data.txt`: the core's HDL files and memory files, for the build scripts.
-- `build.txt`: the parts in the build and the `[build]` settings, for the build scripts.
+- `build.txt`: the parts in the build, the file picker among them, and the `[build]` settings, for the build scripts.
 - `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, the HDMI audio N and CTS, and the SRAM port's access times.
 
 It also writes into `<core-dir>/build/out/`:
@@ -227,6 +230,7 @@ An option is read only from the section and key below. The tool ignores a key it
 | `version` | text | none, required | The version in the HUD |
 | `dir` | 1 to 8 letters, digits, `_` or `-` | none, required | The core's folder on the SD card, `/machines/<dir>/`. The microcontroller finds it by its FAT short name. The build also puts it in the header of the bitstream, so give every core a `dir` of its own. |
 | `games` | `yes`, `no` | `no` | The game list in the HUD menu |
+| `files` | one file name extension, 1 to 3 letters or digits, no dot, any case | no picker | The file picker in the HUD menu, for files with that extension (File picker). Excludes `games` and `[sd] core`. |
 | `maker`, `year`, `copyright`, `licence`, `author` | one line of text | not written | Information keys for `core.cfg` |
 | `firmware` | one entry a line | none | Lines for `core.cfg`, copied in order after the information keys |
 
@@ -311,7 +315,7 @@ cost_table = 6
 | Section and key | Values | Default | Meaning |
 |---|---|---|---|
 | `[sram] clock` | a name from `[clocks]` | none, required in the section | The SRAM port, on that clock (SRAM). With no `[sram]` section there is no port. |
-| `[sd] core` | `yes`, `no` | `no` | The SD card goes to the core (SD card). Excludes `[core] games`. |
+| `[sd] core` | `yes`, `no` | `no` | The SD card goes to the core (SD card). Excludes `[core] games` and `[core] files`. |
 | `[constraints] issue2`, `issue4`, `issue5` | constraint files | none | The core's own constraint files for that board, added after the shell's |
 | `[build] effort` | `normal`, `high` | `normal` | `high` makes the tools work harder to meet timing, and the build takes longer. On Issue 2 it sets XST, MAP and PAR to High effort, and MAP and PAR to the extra effort "Continue on Impossible". On Issue 4 and 5 it selects the implementation strategy `Performance_ExplorePostRoutePhysOpt`. |
 | `[build] goal` | `speed`, `area` | `speed` | Issue 2 only. What XST optimises the whole design for. `area` takes fewer LUTs, more so in a large core, and more block RAMs, because XST then puts small tables there (Hardware and tool limits). With `effort = high` it works in the same way. |
@@ -324,6 +328,8 @@ These cannot go together, and the tool stops with an error:
 - `[video] timing = direct` and `pixel_rate` below 25, unless `[video] hdmi = no`
 - `[video] timing = stored` and `[video] hdmi = no`, or no `[sram]` section, or `index = no`
 - `[core] games = yes` and `[sd] core = yes`
+- `[core] files` and `[core] games = yes`
+- `[core] files` and `[sd] core = yes`
 - `[input] symbols = yes` and the `matrix` view, or `symbols = yes` with no `event` view
 
 ## The core interface
@@ -374,7 +380,7 @@ Every core has these ports. All are synchronous to `clk(0)`, whatever other cloc
 | Port | Meaning |
 |---|---|
 | `clk` | The clocks of `[clocks]`, in order. They run before `reset` goes low. |
-| `reset` | 1 while the clocks start, for 2 ms after a short press of RESET, for 20 ms after the HUD's Reset core, and while a game file loads |
+| `reset` | 1 while the clocks start, for 2 ms after a short press of RESET, for 20 ms after the HUD's Reset core, and while a game file or a picked file loads |
 | `ce_pix` | 1 for one clock in every (`clk(0)` rate / `pixel_rate`) |
 | `R`, `G`, `B` | Colour. A core with fewer bits ties the low bits to 0. |
 | `HSync`, `VSync` | Active high. With `timing = direct` or `stored`, the levels the display gets. |
@@ -385,7 +391,7 @@ Every core has these ports. All are synchronous to `clk(0)`, whatever other cloc
 | `keyb_row`, `keyb_col` | The `matrix` view |
 | `nmi_press` | 1 for 20 ms after NMI alone, with `nmi = core` |
 | `settings` | The Next's machine settings (Machine settings) |
-| `ioctl_*` | The download port (Game files) |
+| `ioctl_*` | The download port (Game files, File picker) |
 
 The core does not wait for the SD card: `reset` goes low as soon as the clocks run, and the machine settings come later.
 
@@ -731,7 +737,7 @@ The handover, once after each power-on or reboot:
 
 The SPI clock can be up to 12.5 MHz. The build checks the pins for a controller that takes `sd_miso` 30 ns or more after it lowers `sd_sclk`.
 
-The HUD works without the card, but the game list needs it. A core has one of the two: the tool stops with an error when `core.ini` asks for both, and the HUD leaves the game list out when the core has the card.
+The HUD works without the card, but the game list and the file picker need it. So a core with the card has neither: the tool stops with an error when `core.ini` asks for both, and the HUD leaves the game list out when the core has the card.
 
 ## Machine settings
 
@@ -749,9 +755,16 @@ Bits 0 to 2 are 1 until the settings are read, and stay 1 when there is no card,
 
 The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and a 16 KB RAM in block RAM for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), which can also take a run of bytes from the card to the download port by itself (Game files), the bit that gives the card to the core (see SD card), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
 
-The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
+The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster. Only the file picker follows the cluster chain of a file.
 
-`firmware/build.py` builds the program and writes `shell/common/shell_mcu_program_pkg.vhd`. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated file is in the repository, so building a core needs none of them. The program, its data and its stack share the 16 KB RAM, and the link fails when less than 768 bytes are left for the stack.
+There are two programs from the same sources, because the RAM does not hold the game list and the file picker together:
+
+- `shell/common/shell_mcu_program_pkg.vhd` has the game list and the DIP switches. Every build without `[core] files` uses it.
+- `shell/common/shell_mcu_program_files_pkg.vhd` has the file picker, and no code for game files or DIP switches. A build with `[core] files` uses it.
+
+Both files hold a package called `shell_mcu_program_pkg`, so a build must have only one of them. The build scripts choose it from `build.txt`.
+
+`firmware/build.py` builds both programs and writes both files. It needs clang with the RISC-V target, `ld.lld` and `llvm-objcopy`. The generated files are in the repository, so building a core needs none of them. The program, its data and its stack share the 16 KB RAM, and the link fails when less than 768 bytes are left for the stack.
 
 ## HUD
 
@@ -776,9 +789,9 @@ DRIVE opens and closes the menu. The arrow keys or pad directions move, and Ente
 
 While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 0, `keyb_col` reads all 1, and `ps2_key` gives no key that goes down. It still gives the keys that go up, so a key that was down when the menu opened does not stay down in the core.
 
-`shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. Type 3, with no data, puts the game list in the menu. The microcontroller skips record types it does not know.
+`shell.cfg` is binary: the bytes `SPSH`, a format version (1), then records of a type byte, a length byte and that many bytes of data, ending with type 0. Type 1 is the core's name and type 2 its version, both in tile codes. Type 3, with no data, puts the game list in the menu. Type 4 puts the file picker there. Its data is the extension from `[core] files` in 3 bytes, in upper case and padded with spaces, as in a FAT short name. A file has type 3 or type 4, never both. The microcontroller skips record types it does not know.
 
-The HUD shows over the core's picture, so a core whose video stops while it is in reset shows no HUD while a game loads.
+The HUD shows over the core's picture, so a core whose video stops while it is in reset shows no HUD while a game or a picked file loads.
 
 ## Game files
 
@@ -850,6 +863,34 @@ A game's settings file is in the core's folder, with the game file's short name 
 
 To create the file, the microcontroller takes a free entry in the folder's directory and the first free cluster from the FSInfo hint on, and marks it in every FAT copy. It then sets the FSInfo free cluster count to 0xFFFFFFFF, FAT32's value for unknown, and moves the hint past that cluster. A folder whose directory has no free entry cannot take a new settings file: Save then shows `Save error`.
 
+## File picker
+
+`[core] files = sms` gives the core a file picker, for a core that loads a plain file, such as a cartridge image. The user picks any file with that extension, in any folder of the card's FAT32 file system. The file needs no conversion.
+
+The menu then has **Files** after Resume, where the game list would be. The picker opens in the core's folder:
+
+- `..`, the folder above, comes first in every folder but the root. Folders come next, with a `/` after the name, then the files with the extension. Folders and files are each in order of name, and case makes no difference.
+- Names are the long ones, or the short name when there is no long one. The HUD cuts a name that is wider than the row, and shows `?` for `^`, `` ` `` and any character outside ASCII.
+- Hidden and system entries do not show. An empty folder has only `..`, and an empty root says `Empty`.
+- The list shows 12 rows at a time. Moving past the last row or the first one shows the next or the previous rows. A folder can have any number of entries.
+- Select opens a folder or loads a file. Back goes to the menu. The picker keeps its folder and row until the core is loaded again.
+
+Choosing a file loads it. The shell holds the core in reset, sends the file through the download port, then releases the core and closes the menu.
+
+- `ioctl_index` is 0, and `ioctl_addr` counts up from 0.
+- `ioctl_download` is high from the first byte to the last.
+- The core gets every byte of the file and nothing else. A header that a copier or a dumping tool put in front of the data comes too, and the core deals with it.
+- The file does not have to be contiguous. The microcontroller follows its cluster chain and reads each contiguous piece with one read command (CMD18), with the runs of the SPI port that game files use.
+
+A plain file has no CRC, so the shell cannot see a wrong byte in it. The errors are:
+
+- `Read error`: as for a game file. A folder that the card does not give shows it too.
+- `Bad file`: the file is empty, or its cluster chain ends early or is not valid.
+
+After an error the core stays in reset until a load works or Reset core.
+
+A build with the file picker has no game list and no DIP switches, and the core cannot have the SD card.
+
 ## Board pins
 
 Every pin of each board is a port of its board top, with the name it has in the pin file, and reaches the inner shell. Inputs, and the input side of each bidirectional pin, go in through one record (`board_in_t`). Outputs come out through another (`board_out_t`), both in `shell_pins_pkg.vhd`. The board tops map the records onto each board's pins. An input a board does not have reads as 0. An output the shell does not use yet sits at the level it has when its function is inactive: chip selects and strobes high, shared and open-drain lines released to high-Z.
@@ -898,9 +939,9 @@ Three files in `cores/kitchensink/rtl/` are examples to copy, one for each part.
 
 The SRAM test overwrites the whole SRAM after every reset.
 
-Kitchen Sink builds with the `event` and `pad` views, `symbols = yes` and `nmi = core`. It does not show the `matrix` view, which `symbols = yes` excludes, or use the SD card for the core, which the game list excludes. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
+Kitchen Sink builds with the `event` and `pad` views, `symbols = yes` and `nmi = core`. It does not show the `matrix` view, which `symbols = yes` excludes, or use the SD card for the core, which the game list and the file picker exclude. Its folder on the SD card is `/machines/kitchen/`. A reset restarts only the moving block: the picture keeps running, so the HUD shows while a game loads.
 
-Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, except with index 254, whose bytes 0 to 7 are its DIP switch bytes. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what lines `LD` and `DIP` show after each one: two that load, with test DIP switches, and one with a changed byte, which shows `CRC error`.
+Kitchen Sink keeps each downloaded byte with an address below 2048 in its 2 KB load RAM, except with index 254, whose bytes 0 to 7 are its DIP switch bytes. `python3 cores/kitchensink/tests/make_tests.py` writes test game files into `cores/kitchensink/build/out/` and prints what lines `LD` and `DIP` show after each one: two that load, with test DIP switches, and one with a changed byte, which shows `CRC error`. With `files.ini` the menu has the file picker, for files with the extension `.bin`, and no game list. Line `LD` then shows index 0 and the low 16 bits of the picked file's length and byte sum.
 
 Kitchen Sink plays a sine tone on each channel: 440 Hz on the left, 880 Hz on the right, at half of full scale. Once a game's DIP switch bytes have arrived, bit 7 of byte 0 at 0 silences both channels, on HDMI and the analogue outputs, until it is 1 again: in the test games that is Demo sound Off. With `core.ini` it makes 48 kHz samples itself. With `converter.ini` it makes 31.25 kHz samples, and the shell's converter takes them to 48 kHz. With `no-hdmi-audio.ini` the tone plays on the analogue outputs only.
 
@@ -967,11 +1008,11 @@ HDMI audio costs the most, so leave it out first when a core does not fit. The n
 
 ## Regression build
 
-`python3 tools/regress.py cores/kitchensink` prepares Kitchen Sink, builds it for all three boards, and writes a table of each board's LUTs, registers, block RAM and worst setup and hold slack to `cores/kitchensink/build/regression.txt`, to compare one shell version against another. It runs ISE's `xtclsh` and Vivado: `NFW_ISE` and `NFW_VIVADO`, when set, are commands that run the rest of the command line in each tool's environment. `--report` writes the table from the last builds only.
+`python3 tools/regress.py cores/kitchensink` prepares Kitchen Sink, builds it for all three boards, and writes a table of each board's LUTs, registers, block RAM and worst setup and hold slack to `cores/kitchensink/build/regression.txt`, to compare one shell version against another. Overlays go after the core, as for `prepare`: `files.ini` builds the shell with the file picker. It runs ISE's `xtclsh` and Vivado: `NFW_ISE` and `NFW_VIVADO`, when set, are commands that run the rest of the command line in each tool's environment. `--report` writes the table from the last builds only.
 
 ## Release
 
-`python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller program, the tools, and Kitchen Sink. The shell's version is in `VERSION`, and the HUD's About shows it.
+`python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller programs, the tools, and Kitchen Sink. The shell's version is in `VERSION`, and the HUD's About shows it.
 
 ## Third-party files
 
@@ -1019,6 +1060,6 @@ These parts have other notices, and they do not limit the licence of a core eith
 - the two HDMI serialiser files in `shell/third_party/`: BSD 2-clause, in each file;
 - SERV, in `shell/third_party/serv/` and `shell/serv_ise/`: ISC, in `shell/third_party/serv/LICENSE`;
 - the pin assignments in `shell/boards/issue2/shell_issue2.ucf`: the BSD-type notice of their authors, in the file;
-- the HUD font in `firmware/font.c`, which is also in `shell_mcu_program_pkg.vhd`: the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
+- the HUD font in `firmware/font.c`, which is also in `shell_mcu_program_pkg.vhd` and `shell_mcu_program_files_pkg.vhd`: the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
 
 The BSD and ISC notices go with every release of a bitstream. The tool writes them to `NOTICES.TXT` in `build/out/`, with the licence of the shell and the `licence` that `core.ini` gives. Keep that file beside the bitstream. A core that uses files of other people adds their notices itself.
