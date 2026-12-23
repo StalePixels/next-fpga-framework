@@ -114,7 +114,7 @@ CORE_CFG_KEYS = ("maker", "year", "copyright", "licence", "author")
 FIRMWARE_PAGE_FIELD = dict(resource=1, userfile=2, config=0)
 FIRMWARE_PAGE_MAX = 15
 
-# Game files (.ncr): the header, then the ROM data.
+# Game files (.ncr): the header, one card sector, then the ROM data and a CRC.
 #   0  "SPNC"
 #   4  format version
 #   5  name length N
@@ -124,10 +124,11 @@ FIRMWARE_PAGE_MAX = 15
 #      L load records of 12 bytes: ioctl_index, 3 bytes 0, address and
 #      length (32 bits each, low byte first)
 #      D DIP switch records: a length byte, then that many bytes
-#      the CRC-32 (zlib's, low byte first) of every byte of the file but
-#      these four
-#      the ROM data: each load record's bytes, in record order
-# The header and the CRC fit in the first 512 bytes, one card sector.
+#      bytes 0 up to 512
+# 512  the ROM data: each load record's bytes, in record order
+#      the CRC-32 of every byte before it, high byte first. It is the CRC
+#      that takes the high bit of each byte first (polynomial 0x04C11DB7,
+#      from all ones, not inverted), so the CRC of the whole file is 0.
 # DIP switch records: the first byte is the kind.
 #   0  the defaults: the byte count, then the DIP switch bytes
 #   1  a switch: its first bit, its bit count (1 to 8), its choice count,
@@ -140,7 +141,7 @@ DIP_SWITCH = 1
 DIP_BYTES_MAX = 8
 NCR_MAGIC = b"SPNC"
 NCR_VERSION = 1
-NCR_HEADER_MAX = 512
+NCR_HEADER = 512
 
 # A line rate that a VGA monitor takes as it is, in Hz. A core below it gets the
 # scan doubler.
@@ -507,6 +508,13 @@ def core_cfg(core):
     return "".join(line + "\n" for line in lines)
 
 
+def ncr_crc(data):
+    """The CRC of a game file. zlib's CRC-32 takes the low bit of each byte
+    first and inverts the result, so the bits go in and come out turned."""
+    turned = bytes(int(f"{b:08b}"[::-1], 2) for b in range(256))
+    return int(f"{zlib.crc32(data.translate(turned)) ^ 0xFFFFFFFF:032b}"[::-1], 2)
+
+
 def ncr_build(name_tiles, loads, dips=()):
     """A game file: name_tiles, loads as (ioctl_index, address, data),
     dips as byte strings."""
@@ -523,12 +531,10 @@ def ncr_build(name_tiles, loads, dips=()):
         if len(d) > 255:
             raise ToolError("ncr: a DIP switch record is longer than 255 bytes")
         head += bytes([len(d)]) + d
-    if len(head) + 4 > NCR_HEADER_MAX:
-        raise ToolError(f"ncr: the header is {len(head) + 4} bytes, over "
-                        f"{NCR_HEADER_MAX}")
-    data = b"".join(d for _, _, d in loads)
-    crc = zlib.crc32(data, zlib.crc32(head))
-    return bytes(head) + struct.pack("<I", crc) + data
+    if len(head) > NCR_HEADER:
+        raise ToolError(f"ncr: the header is {len(head)} bytes, over {NCR_HEADER}")
+    data = bytes(head).ljust(NCR_HEADER, b"\0") + b"".join(d for _, _, d in loads)
+    return data + struct.pack(">I", ncr_crc(data))
 
 
 def dip_records(where, default, switches):
@@ -926,14 +932,20 @@ def plan_board(name, board, clocks, vplan):
     mult, div, outs = solve_pll(board, requests)
     vco = INPUT_HZ / div * mult
     check_bufg(name, board, [(label, outs[i][1]) for label, i in use])
+    # an adapted picture's HDMI frame follows the core's frame, which has the
+    # length that the PLL's rate for the first clock gives it, not the rate
+    # asked for
+    target = vplan["target_hz"]
+    if vplan["timing"] == "adapted":
+        target *= outs[use[0][1]][1] / clocks[0][1]
     if not feed:
         # the packages still need values for a design that uses none of them
         hdmi = dict(on=False, dvi=vplan["hdmi"], pix=vplan["target_hz"], **solve_audio_ncts(vplan["target_hz"]))
         return dict(mult=mult, div=div, vco=vco, outs=outs, use=use, hdmi=hdmi)
     if board["family"] == "spartan6":
-        hdmi = solve_hdmi_spartan6(board, vco, vplan["target_hz"])
+        hdmi = solve_hdmi_spartan6(board, vco, target)
     else:
-        hdmi = solve_hdmi_artix7(board, vco, vplan["target_hz"])
+        hdmi = solve_hdmi_artix7(board, vco, target)
     if hdmi["err"] > MAX_HDMI_ERROR:
         raise ToolError(f"{name}: the HDMI pixel clock is {hdmi['err']:.4%} fast, "
                         f"over the {MAX_HDMI_ERROR:.2%} limit")
@@ -1753,8 +1765,7 @@ def prepare(core_dir, overlays):
               if not vplan["hdmi"] else
               f"video: core frame {vplan['frame_hz']:.6f} Hz, HDMI {vplan['mode']}, "
               f"{vplan['width']} x {vplan['lines']} shown {vplan['scale']}x from line "
-              f"{vplan['offset']}, wait line {vplan['wait_line']}, "
-              f"pixel clock for an exact frame {vplan['target_hz'] / 1e6:.6f} MHz",
+              f"{vplan['offset']}, wait line {vplan['wait_line']}",
               f"audio: core samples at {audio['rate']} Hz, converter "
               f"{'on' if audio['converter'] else 'off'}, HDMI audio on"
               if audio["hdmi"] else "audio: analogue outputs only"]

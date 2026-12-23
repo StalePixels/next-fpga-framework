@@ -73,19 +73,25 @@ static void deselect(void)
     spi(0xff);
 }
 
+#define STOP 12                       /* ends a read of many blocks */
+
 static uint8_t cmd(uint8_t n, uint32_t arg, uint8_t crc)
 {
     uint8_t r;
     int i;
-    deselect();
-    SPI_CTRL |= 1u;
-    spi(0xff);
+    if (n != STOP) {                  /* the card is sending when this comes */
+        deselect();
+        SPI_CTRL |= 1u;
+        spi(0xff);
+    }
     spi(0x40 | n);
     spi(arg >> 24);
     spi(arg >> 16);
     spi(arg >> 8);
     spi(arg);
     spi(crc);
+    if (n == STOP)
+        spi(0xff);                    /* what was on its way */
     for (i = 0; i < 10; i++) {
         r = spi(0xff);
         if (!(r & 0x80))
@@ -132,20 +138,25 @@ static int sd_init(void)
     if (!hc && cmd(16, 512, 0x01) != 0)
         return 0;
     deselect();
-    SPI_CTRL = 2u;
+    SPI_CTRL = SPI_FAST;
+    return 1;
+}
+
+/* waits for a block of data from the card */
+static int block_start(void)
+{
+    uint32_t t = TIMER;
+    while (spi(0xff) != 0xfe)
+        if (TIMER - t > MS(200))
+            return 0;
     return 1;
 }
 
 static int read_sector(uint32_t lba)
 {
-    uint32_t t;
     int i;
-    if (cmd(17, hc ? lba : lba << 9, 0x01) != 0)
+    if (cmd(17, hc ? lba : lba << 9, 0x01) != 0 || !block_start())
         goto fail;
-    t = TIMER;
-    while (spi(0xff) != 0xfe)
-        if (TIMER - t > MS(200))
-            goto fail;
     for (i = 0; i < 512; i++)
         buf[i] = spi(0xff);
     spi(0xff);
@@ -317,88 +328,102 @@ int ncr_list(uint32_t dir, struct game *g, int max)
     return n;
 }
 
-/* CRC-32 (reflected, polynomial 0xEDB88320), four bits at a time */
-static const uint32_t crc_nibble[16] = {
-    0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4,
-    0x4db26158, 0x5005713c, 0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
-    0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c
-};
+/* Loads a game file through the download port. The file is contiguous: one
+ * read of many blocks takes its sectors in order from its first cluster. The
+ * hardware takes the bytes from the card, so they are never in RAM, but for
+ * the header's. */
 
-static uint32_t crc_byte(uint32_t crc, uint8_t b)
+static uint32_t block_left;           /* bytes of the card's block still to come */
+static uint32_t block_crc;            /* bytes of its own CRC after them */
+
+/* the next n bytes of the file, into the CRC and an open download */
+static int take(uint32_t n)
 {
-    crc ^= b;
-    crc = (crc >> 4) ^ crc_nibble[crc & 15];
-    return (crc >> 4) ^ crc_nibble[crc & 15];
+    uint32_t part, t;
+    while (n) {
+        if (!block_left) {
+            for (; block_crc; block_crc--)
+                spi(0xff);
+            if (!block_start())
+                return 0;
+            block_left = 512;
+            block_crc = 2;
+        }
+        part = n < block_left ? n : block_left;
+        SPI_RUN = part;
+        t = TIMER;
+        while (SPI_RUN & RUN_BUSY)
+            if (TIMER - t > MS(500))  /* the core does not take them */
+                return 0;
+        n -= part;
+        block_left -= part;
+    }
+    return 1;
 }
 
-static void dl_wait(void)
+uint8_t dip_raw[NCR_HEADER];
+uint32_t dip_records;
+
+static int load(uint32_t size)
 {
-    while (DL_DATA & 1u)
-        ;
+    const uint8_t *rec;
+    uint32_t i, r, head, dips, total;
+    int ok;
+
+    /* the header, a byte at a time, for the program as well as the CRC */
+    for (i = 0; i < NCR_HEADER; i++) {
+        if (!take(1))
+            return LOAD_READ_ERROR;
+        buf[i] = (uint8_t)SPI_DATA;
+    }
+    rec = buf + 8 + buf[5];
+    head = 8 + buf[5] + 12u * buf[6];
+    dips = head;
+    for (r = 0; r < buf[7] && head < NCR_HEADER; r++)
+        head += 1 + buf[head];
+    if (buf[4] != 1 || head > NCR_HEADER)
+        return LOAD_BAD_FILE;
+    for (i = dips; i < head; i++)
+        dip_raw[i - dips] = buf[i];
+    dip_records = buf[7];
+    total = NCR_HEADER + 4;
+    for (r = 0; r < buf[6]; r++)
+        total += le32(rec + 12 * r + 8);
+    if (total != size)
+        return LOAD_BAD_FILE;
+
+    for (r = 0; r < buf[6]; r++, rec += 12) {
+        uint32_t index = (uint32_t)rec[0] << 8;
+        DL_CTRL = index;
+        DL_CTRL = index | 1u;
+        DL_ADDR = le32(rec + 4) - 1;
+        ok = take(le32(rec + 8));
+        DL_CTRL = index;
+        if (!ok)
+            return LOAD_READ_ERROR;
+    }
+    if (!take(4))
+        return LOAD_READ_ERROR;
+    return SPI_RUN & RUN_GOOD ? LOAD_OK : LOAD_CRC_ERROR;
 }
-
-/* Loads a game file through the download port. The file is contiguous:
- * its sectors are read in order from its first cluster. */
-#define MAX_LOADS 41                  /* as many as fit a 512-byte header */
-
-static struct { uint32_t addr, len; uint8_t index; } loads[MAX_LOADS];
-
-uint8_t dip_raw[512];
-uint32_t dip_len, dip_records;
 
 int ncr_load(const struct game *g)
 {
-    uint32_t lba = cluster_lba(g->cluster), pos, head, total, want;
-    uint32_t crc = 0xffffffffu, r, n, nloads;
+    uint32_t lba = cluster_lba(g->cluster), t;
+    int result = LOAD_READ_ERROR;
 
-    if (!read_sector(lba++))
-        return LOAD_READ_ERROR;
-    nloads = buf[6];
-    head = 8 + buf[5] + 12u * nloads;
-    dip_records = 0;
-    for (r = 0; r < buf[7] && head < 508; r++)
-        head += 1 + buf[head];
-    if (buf[4] != 1 || head > 508 || nloads > MAX_LOADS)
-        return LOAD_BAD_FILE;
-    dip_len = head - (8 + buf[5] + 12u * nloads);
-    for (r = 0; r < dip_len; r++)
-        dip_raw[r] = buf[8 + buf[5] + 12 * nloads + r];
-    dip_records = buf[7];
-    total = head + 4;
-    for (r = 0; r < nloads; r++) {
-        const uint8_t *rec = buf + 8 + buf[5] + 12 * r;
-        loads[r].index = rec[0];
-        loads[r].addr = le32(rec + 4);
-        loads[r].len = le32(rec + 8);
-        total += loads[r].len;
+    if (cmd(18, hc ? lba : lba << 9, 0x01) == 0) {
+        block_left = block_crc = 0;
+        result = load(g->size);
+        /* no answer: what looked like a bad file was a card that is gone */
+        if (cmd(STOP, 0, 0x01) & 0x80 && result != LOAD_OK)
+            result = LOAD_READ_ERROR;
+        t = TIMER;
+        while (spi(0xff) != 0xff && TIMER - t < MS(500))
+            ;                         /* busy while the card stops */
     }
-    if (total != g->size)
-        return LOAD_BAD_FILE;
-    want = le32(buf + head);
-    for (pos = 0; pos < head; pos++)
-        crc = crc_byte(crc, buf[pos]);
-    pos = head + 4;
-
-    for (r = 0; r < nloads; r++) {
-        uint32_t index = (uint32_t)loads[r].index << 8;
-        DL_CTRL = index;
-        DL_CTRL = index | 1u;
-        DL_ADDR = loads[r].addr;
-        for (n = loads[r].len; n; n--, pos++) {
-            uint8_t b;
-            if ((pos & 511) == 0 && !read_sector(lba++)) {
-                DL_CTRL = 0;
-                return LOAD_READ_ERROR;
-            }
-            b = buf[pos & 511];
-            crc = crc_byte(crc, b);
-            dl_wait();
-            DL_DATA = b;
-        }
-        dl_wait();
-        DL_CTRL = index;
-    }
-    return ~crc == want ? LOAD_OK : LOAD_CRC_ERROR;
+    deselect();
+    return result;
 }
 
 /* DIP switch settings files: <the game file's short name>.DIP in the core's

@@ -20,8 +20,12 @@
 #define DIR_HI    REG(7)   /* characters 4 to 7 */
 #define BOARD     REG(8)   /* 2, 4 or 5 */
 #define DL_CTRL   REG(9)   /* bit 0 ioctl_download, bits 15..8 ioctl_index */
-#define DL_ADDR   REG(10)  /* address of the next download byte */
+#define DL_ADDR   REG(10)  /* one less than the address of the next download byte */
 #define DL_DATA   REG(11)  /* write: send a byte; read: bit 0 busy */
+#define SPI_RUN   REG(12)  /* write: receive that many bytes, 1023 at most, into
+                            * the CRC and, while ioctl_download is high, the
+                            * download port; read: bit 0 busy, bit 1 CRC is 0.
+                            * The CRC starts again when the card is selected */
 
 /* HUD memory, byte stores only */
 #define HUD       ((volatile uint8_t *)0x40000000u)
@@ -43,6 +47,10 @@
 #define CTL_SD     0x08u  /* the SD card is the core's: stays 1 once written,
                            * and reads 0 in a build that never gives it */
 
+#define SPI_FAST  0x02u
+#define RUN_BUSY  0x01u
+#define RUN_GOOD  0x02u
+
 #define CLK_HZ    12500000u
 #define MS(n)     ((n) * (CLK_HZ / 1000u))
 
@@ -53,6 +61,7 @@ extern const uint8_t font[96][8];
 extern uint8_t buf[512];
 
 /* a game file in the core's folder */
+#define NCR_HEADER 512
 #define GAME_NAME 22
 struct game {
     uint32_t cluster, size;
@@ -71,10 +80,10 @@ int ncr_list(uint32_t dir, struct game *g, int max);
 #define LOAD_CRC_ERROR  3
 
 /* loads a game file through the download port; dip_raw then holds its DIP
- * switch records (dip_records of them, dip_len bytes) */
+ * switch records, dip_records of them */
 int ncr_load(const struct game *g);
-extern uint8_t dip_raw[512];
-extern uint32_t dip_len, dip_records;
+extern uint8_t dip_raw[NCR_HEADER];
+extern uint32_t dip_records;
 
 /* the game's DIP switch settings file in the core's folder: read n bytes
  * (0 when there is no file of that size), or write them, creating the file */

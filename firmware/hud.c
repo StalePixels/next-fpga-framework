@@ -241,7 +241,7 @@ static void dip_send(void)
     uint32_t i;
     DL_CTRL = DIP_INDEX << 8;
     DL_CTRL = DIP_INDEX << 8 | 1u;
-    DL_ADDR = 0;
+    DL_ADDR = 0u - 1u;
     for (i = 0; i < dip_bytes; i++) {
         while (DL_DATA & 1u)
             ;

@@ -178,7 +178,7 @@ The shell's clocks are a 12.5 MHz clock for the RESET button and the reboot logi
 
 With `timing = direct`, the pixel clock and five times it are outputs of the same PLL as the core's clocks, and on the Spartan-6 the 180 degree copy of the second is too. There the second runs about 0.5 ns ahead of the pixel clock, for hold margin on the path to the serialiser. A core clock at the pixel rate shares the pixel clock's output. The PLL has 6 outputs, so with DVI the core can have 3 different rates on Issue 2, 4 on Issue 4 and 3 on Issue 5, the pixel rate included. One more stops the tool with an error.
 
-With `adapted` and `stored`, one more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. On the Spartan-6 the HDMI pixel clock runs about 0.5 ns behind the serialiser clock, which gives the path from the TMDS encoders to the serialiser hold margin. For `adapted`, the tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. More than 0.01% above that stops the tool with an error. For `stored` the pixel clock is 25.2 MHz.
+With `adapted` and `stored`, one more PLL output feeds the HDMI clocks: on the Spartan-6 through a `DCM_CLKGEN` and a second `PLL_BASE`, on the Artix-7 through an `MMCME2_BASE`. On the Spartan-6 the HDMI pixel clock runs about 0.5 ns behind the serialiser clock, which gives the path from the TMDS encoders to the serialiser hold margin. For `adapted`, the tool picks the settings that bring the HDMI pixel clock closest to, and never below, the rate at which one HDMI frame lasts one core frame. The length of a core frame there is what the PLL's real rate for the first clock gives, on each board, and not what the rate in `core.ini` gives. More than 0.01% above that stops the tool with an error. For `stored` the pixel clock is 25.2 MHz.
 
 For HDMI audio the tool uses N = 6144, the HDMI recommendation for 48 kHz, and the whole CTS nearest to f_pixel × N / (128 × 48000). Audio samples go out at f_pixel × N / (128 × CTS), which is the rate the display rebuilds from N and CTS. That rate is within a few parts per million of 48 kHz.
 
@@ -450,7 +450,7 @@ The VGA port is RGB333: the shell takes the top three bits of each channel and s
 | Colours | 24 bits | 24 bits | 24 bits, of 256 numbers |
 | Sound over the HDMI connector | yes, with `[audio] hdmi` | no: DVI has none | yes, with `[audio] hdmi` |
 | SRAM | none | none | 640 KB, and part of its time |
-| Size on the KS1 | 1,810 LUTs, 17 block RAMs, 2 PLLs, 1 DCM. With HDMI audio 2,270 LUTs. | 1,420 LUTs, 10 block RAMs, 1 PLL, no DCM | 3,450 LUTs, 18 block RAMs, 2 PLLs, 1 DCM. With HDMI audio 3,950 LUTs. |
+| Size on the KS1 | 1,860 LUTs, 17 block RAMs, 2 PLLs, 1 DCM. With HDMI audio 2,320 LUTs. | 1,470 LUTs, 10 block RAMs, 1 PLL, no DCM | 3,500 LUTs, 18 block RAMs, 2 PLLs, 1 DCM. With HDMI audio 4,000 LUTs. |
 
 The sizes are whole builds of one small core with a 640 × 480 picture, on both VGA and the HDMI connector. For `stored` the core has the ports it needs too. An `adapted` core of 512 visible pixels or fewer needs 3 block RAMs less (Size on Issue 2).
 
@@ -747,7 +747,7 @@ The shell's microcontroller reads the Next's machine settings from `/machines/ne
 
 Bits 0 to 2 are 1 until the settings are read, and stay 1 when there is no card, no file system, no file, or no line for the key. The shell reads one more key, `ps2`, for itself (see PS/2 ports). A line in the file that starts with the key, then `=`, then `0` or `1`, sets the key. The rest of the file is ignored.
 
-The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and a 16 KB RAM in block RAM for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), the bit that gives the card to the core (see SD card), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
+The microcontroller is SERV, a bit-serial RISC-V CPU (RV32I), built without CSRs: no interrupts, exceptions or counters of its own. It runs on the shell's 12.5 MHz clock, with its register file in LUT RAM and a 16 KB RAM in block RAM for its program and data. The bitstream loads the program. Its other hardware is an SPI port to the SD card on chip select 0 (390 kHz while the card starts, 6.25 MHz after), which can also take a run of bytes from the card to the download port by itself (Game files), the bit that gives the card to the core (see SD card), a counter of its clock cycles for timeouts, the register that drives `settings`, and the HUD's input, control and memory (see HUD).
 
 The program (`firmware/main.c`, with the HUD in `firmware/hud.c`) starts the card in SPI mode (SD version 1 and 2, standard and high capacity), finds the FAT32 file system in the first partition or at sector 0, and finds the file by its short names `MACHINES`, `NEXT` and `CONFIG.INI`. It follows the cluster chain of each directory. A file it reads must be contiguous on the card: it reads the file's sectors in order from its first cluster.
 
@@ -782,15 +782,25 @@ The HUD shows over the core's picture, so a core whose video stops while it is i
 
 ## Game files
 
-A game is one `.ncr` file in the core's folder. With the game list on, the menu has **Games** after Resume: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. A file that cannot be read, has a bad header, or fails its CRC shows `Read error`, `Bad file` or `CRC error`. The core then stays in reset until a load works or Reset core.
+A game is one `.ncr` file in the core's folder. With the game list on, the menu has **Games** after Resume: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. The errors are:
 
-A file must be contiguous on the card: the microcontroller reads its sectors in order from its first cluster. The CRC catches a file that is not. Loading runs at the speed of SERV, a few kilobytes a second.
+- `Read error`: the card gives no answer, an error, or no data for 200 ms. A core gives it too when it holds `ioctl_wait` for so long that 512 bytes take 500 ms.
+- `Bad file`: the header is wrong, or the file's length is not what the header says.
+- `CRC error`: a byte in the file is wrong, or the file is not contiguous on the card.
+
+After an error the core stays in reset until a load works or Reset core.
+
+A file must be contiguous on the card: the shell reads its sectors in order from its first cluster. The CRC catches a file that is not.
+
+One read command (CMD18) covers the whole file. The microcontroller waits for each 512-byte block of the card and then starts a run of the SPI port, which takes the bytes from the card to the download port and through the CRC by itself. So a load gets about 0.6 MB a second, less the time that the card takes between its blocks. The SPI clock is 6.25 MHz, and stops while the core holds `ioctl_wait`.
 
 The download port follows MiSTer:
 
 - `ioctl_download` is high while a load record's data comes, and `ioctl_index` is that record's index.
 - `ioctl_wr` is a one-clock pulse for each byte, with `ioctl_addr` and `ioctl_dout` valid.
 - While the core holds `ioctl_wait` high, no `ioctl_wr` comes.
+
+The bytes come about 1.28 us apart at the least. A core that needs longer for one uses `ioctl_wait`.
 
 The core decides where each byte goes. It is in reset during the whole load, so its download logic must not depend on `reset`.
 
@@ -820,7 +830,9 @@ switches =
 
 `default` is the DIP switch bytes, in hex: the game's defaults. Each switch line is a name, its bits (one bit, or the first and last) and its choices, whose values count up from 0. A fourth field gives the values when they do not: `Colour test; 0,1; Off,On; 0,3`. A switch is 1 to 8 bits, within at most 8 bytes. `mra = game.mra` in `[dips]` instead takes the defaults and switches from a MiSTer MRA file's `<switches>` entry, with each `<dip>`'s `name`, `bits`, `ids` and optional `values`.
 
-The file holds, in order: the bytes `SPNC`, a format version (1), the name's length, the number of load records and the number of DIP switch records; the name in tile codes; the load records, 12 bytes each (index, three zero bytes, then the address and the length, 32 bits each, low byte first); the DIP switch records, each a length byte and that many bytes (below); the CRC-32 (as zlib computes it, low byte first) of every byte of the file but these four; then the ROM data of each load record in turn. Everything before the ROM data fits in the first 512 bytes.
+The file holds, in order: the bytes `SPNC`, a format version (1), the name's length, the number of load records and the number of DIP switch records; the name in tile codes; the load records, 12 bytes each (index, three zero bytes, then the address and the length, 32 bits each, low byte first); the DIP switch records, each a length byte and that many bytes (below); bytes of 0 up to 512 bytes, one sector of the card, which is the most that all of this can take; the ROM data of each load record in turn; and a CRC-32 of every byte before it, high byte first.
+
+The CRC-32 has the usual polynomial, 0x04C11DB7, and starts from all ones. It takes the high bit of each byte first, the order in which the bits come from the card, and is not inverted (CRC-32/MPEG-2). So the CRC of a whole file is 0. `ncr_crc` in `tools/shelltool.py` gets it from zlib's.
 
 A DIP switch record starts with its kind. Kind 0 holds the defaults: the byte count, then the bytes. Kind 1 is a switch: its first bit, its bit count, its choice count, its name's length and the name in tile codes, then for each choice its value, its text's length and the text in tile codes.
 
