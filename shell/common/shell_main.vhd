@@ -1199,8 +1199,8 @@ begin
    -- pins
    ------------------------------------------------------------------
 
-   process (pin_l, pin_r, joysel, joyp7, rows_oe, card_cs_n, card_sclk, card_mosi, ps2_low,
-            ram_a, ram_d, ram_d_oe, ram_ce_n, ram_lb_n, ram_ub_n, ram_oe_n, ram_we_n)
+   process (pin_l, pin_r, joysel, joyp7, rows_oe, card_cs_n, sd_card, card_sclk, card_mosi,
+            ps2_low, ram_a, ram_d, ram_d_oe, ram_ce_n, ram_lb_n, ram_ub_n, ram_oe_n, ram_we_n)
    begin
       o_board             <= BOARD_OUT_IDLE;
       o_board.ram_addr    <= ram_a;
