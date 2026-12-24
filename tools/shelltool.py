@@ -62,6 +62,7 @@ import configparser
 import xml.etree.ElementTree as ElementTree
 import math
 import pathlib
+import re
 import struct
 import sys
 import zlib
@@ -410,6 +411,15 @@ def read_core(core_dir, overlays):
                             f"picker needs the SD card for the microcontroller, so a core "
                             f"can have one of the two")
         core["files"] = value.upper()
+    core["game"] = ini["core"].get("game", "").strip()
+    if core["game"]:
+        if not re.fullmatch(r"[A-Za-z0-9_~-]{1,8}\.[A-Za-z0-9_~-]{1,3}", core["game"]):
+            raise ToolError(f"{path}: [core] game must be one short file name, 1 to 8 letters, "
+                            f"digits, _, ~ or -, a dot and 1 to 3 more: the microcontroller "
+                            f"finds the file by its short name")
+        if not (core["games"] or core["files"]):
+            raise ToolError(f"{path}: [core] game = {core['game']} needs games = yes or files: "
+                            f"a core with no game list and no file picker loads no file")
     core["firmware"] = [line for line in ini["core"].get("firmware", "").splitlines() if line]
     for line in core["firmware"]:
         key, _, value = line.partition("=")
@@ -556,6 +566,7 @@ def shell_cfg(core, vp):
 def core_cfg(core):
     lines = [f"name={core['name']}"]
     lines += [f"{key}={core[key]}" for key in CORE_CFG_KEYS if core[key]]
+    lines += [f"game={core['game']}"] if core["game"] else []
     lines += core["firmware"]
     return "".join(line + "\n" for line in lines)
 

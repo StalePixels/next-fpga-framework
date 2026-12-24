@@ -143,6 +143,16 @@ int file_load(uint32_t cluster, uint32_t size);
 
 #endif
 
+/* the short name, as in a folder entry, that the line game= in the core's
+ * core.cfg gives; returns 0 when it gives none */
+int default_game(uint32_t folder, char name[11]);
+
+#ifdef FILES
+/* the first cluster and the size of the file with that short name in the
+ * folder; returns 0 when there is none */
+int file_find(uint32_t folder, const char name[11], uint32_t *cluster, uint32_t *size);
+#endif
+
 /* takes the core's shell.cfg (len bytes at cfg) and the core's folder */
 void hud_cfg(const uint8_t *cfg, uint32_t len, uint32_t folder);
 

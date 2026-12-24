@@ -7,6 +7,10 @@
  * menu: a black title bar with four colour stripes, then the items on
  * white, the chosen one on cyan. Every other cell is transparent.
  *
+ * A list that is longer than the screen has a footer in the box's last row,
+ * which says whether there are rows above and below the ones on the screen.
+ * Left and right go through Games and Files a page at a time.
+ *
  * The first item is Resume, which closes the menu, so Enter at once goes back
  * to the core.
  *
@@ -60,6 +64,8 @@
 #define CLEAR   0x80u
 
 #define STRIPE  1u          /* tile 1: the lower right half filled with ink */
+#define UP      "^"         /* tile 0x5e is an up arrow, */
+#define DOWN    "\002"      /* and tile 2 a down arrow */
 
 #define BOX_X   4u          /* the box: 24 cells wide */
 #define BOX_W   24u
@@ -73,6 +79,7 @@ static const uint8_t stripe_attr[5] = {
 
 #define PLAIN  ATTR(BLACK, WHITE, 1)
 #define CHOSEN ATTR(BLACK, CYAN, 1)
+#define FOOTER ATTR(BLACK, WHITE, 0)
 
 #ifdef FILES
 #define LIST_TITLE "Files"
@@ -299,14 +306,28 @@ static void draw(void)
         DIP_TITLE
 #endif
     };
-    uint32_t t = top[screen], n = count() - t, i;
-    if (n > LIST_ROWS)
+    uint32_t t = top[screen], n = count() - t, i, above = t, below = 0;
+    if (n > LIST_ROWS) {
         n = LIST_ROWS;
+        below = 1;
+    }
+#ifdef FILES
+    if (screen == S_LIST) {
+        above |= before;
+        below |= after;
+    }
+#endif
     box(titles[screen], n ? n : 1);
     if (!n)
         text("Empty");
     for (i = 0; i < n; i++)
         draw_row(t + i);
+    if (above || below) {
+        line(n + 1, FOOTER);
+        text(above ? UP " More" : "Start");
+        at = (at & ~31u) + BOX_X + BOX_W - 7;
+        text(below ? "More " DOWN : "   End");
+    }
 }
 
 /* Chooses row s of the present list. When it is not on the screen, the rows
@@ -374,13 +395,13 @@ static void show_part(uint32_t folder, uint32_t which)
     behind = S_MENU;
     part.up = which == PART_PREVIOUS;
     ok = folder_part(folder, which ? &edge : 0, &part);
-    before = part.up ? part.more : which == PART_NEXT;
-    after = part.up || part.more;
-    rows = 0;
+    rows = before = after = 0;
     if (!ok) {
         message(LIST_TITLE, "Read error");
         return;
     }
+    before = part.up ? part.more : which == PART_NEXT;
+    after = part.up || part.more;
     folder_now = folder;
     rows = part.n;
     s = part.up && rows ? rows - 1 : 0;
@@ -516,8 +537,12 @@ void hud_cfg(const uint8_t *cfg, uint32_t len, uint32_t folder)
 static uint32_t open, hold;         /* the menu is open; a load failed, so the core
                                      * stays in reset until one works */
 
-/* loads the chosen file or game */
-static void load_chosen(void)
+/* loads the chosen game, or the file at cluster */
+#ifdef FILES
+static void load(uint32_t cluster, uint32_t size)
+#else
+static void load(void)
+#endif
 {
     static const char errors[4][11] = { "", "Read error", "Bad file", "CRC error" };
     int result;
@@ -526,7 +551,7 @@ static void load_chosen(void)
     CONTROL = CTL_OPEN | CTL_RESET;
     RATE = 0;
 #ifdef FILES
-    result = file_load(part_row(sel[S_LIST])->cluster, part_row(sel[S_LIST])->size);
+    result = file_load(cluster, size);
 #else
     switches = 0;
     result = ncr_load(&games[sel[S_LIST]]);
@@ -551,6 +576,31 @@ static void show_list(void)
     behind = S_MENU;
     rows = (uint32_t)ncr_list(folder_now, games, MAX_GAMES);
     show_first(S_LIST);
+#endif
+}
+
+/* Left or right in Games or Files, which has rows: to the last row of the page
+ * before, or the first of the page after. With no such page, to the first or
+ * the last row. */
+static void page_key(uint32_t pressed)
+{
+    uint32_t t = top[S_LIST], s = t + LIST_ROWS;
+    if (pressed & IN_RIGHT ? s < rows : t) {
+        if (pressed & IN_RIGHT) {
+            t = s;
+        } else {
+            s = t - 1;
+            t = t > LIST_ROWS ? t - LIST_ROWS : 0;
+        }
+        sel[S_LIST] = s;
+        top[S_LIST] = t;
+        draw();
+        return;
+    }
+    choose(pressed & IN_RIGHT ? rows - 1 : 0);
+#ifdef FILES
+    if (pressed & IN_RIGHT ? after : before)
+        show_part(folder_now, pressed & IN_RIGHT ? PART_NEXT : PART_PREVIOUS);
 #endif
 }
 
@@ -597,15 +647,32 @@ void hud_run(void)
     uint32_t last = 0, held = 0, in, stable, pressed, s;
 
     build_items();
-    /* A core with a list has nothing to run yet: a game that is the only one
-     * loads, and otherwise the list is open. */
+    /* A core with a list has nothing to run yet. The game that core.cfg names
+     * loads, or the only one there is, and otherwise the list is open. */
     if (with_list) {
+        char game[11];
+        int named = default_game(folder_now, game);
         open = 1;
         CONTROL = CTL_OPEN;
         show_list();
-#ifndef FILES
-        if (rows == 1)
-            load_chosen();
+#ifdef FILES
+        uint32_t cluster, size;
+        if (named && file_find(folder_now, game, &cluster, &size))
+            load(cluster, size);
+#else
+        for (s = 0; named && s < rows; s++) {
+            for (in = 0; in < 8 && games[s].dip[in] == game[in]; in++)
+                ;
+            if (in == 8)
+                break;
+        }
+        if (!named || s == rows)
+            s = rows == 1 ? 0 : rows;
+        if (s < rows) {
+            sel[S_LIST] = s;
+            top[S_LIST] = s < LIST_ROWS ? 0 : s - (LIST_ROWS - 1);
+            load();
+        }
 #endif
     }
     for (;;) {
@@ -663,15 +730,21 @@ void hud_run(void)
         } else if (screen == S_DIPS) {
             dip_key(pressed);
 #endif
-        } else if (pressed & IN_SELECT && rows) {
+        } else if (!rows) {
+            continue;
+        } else if (pressed & (IN_LEFT | IN_RIGHT)) {
+            page_key(pressed);
+        } else if (pressed & IN_SELECT) {
 #ifdef FILES
             const struct row *r = part_row(s);
             if (r->kind != ROW_FILE) {
                 show_part(r->kind == ROW_PARENT ? parent : r->cluster, PART_FIRST);
                 continue;
             }
+            load(r->cluster, r->size);
+#else
+            load();
 #endif
-            load_chosen();
         }
     }
 }

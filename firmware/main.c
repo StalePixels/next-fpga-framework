@@ -909,6 +909,57 @@ static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
     return set;
 }
 
+/* core.cfg is the Next firmware's file, which people edit. The firmware skips
+ * the line game=, and so does this program all others. */
+int default_game(uint32_t folder, char name[11])
+{
+    static const char key[6] = "game=";
+    const uint8_t *d = find(folder, "CORE    CFG");
+    uint32_t lba, size, n, col = 0, at = 0;
+    int found = 0;
+    if (!d)
+        return 0;
+    size = U32(d + 28);
+    lba = cluster_lba(entry_cluster(d));
+    for (n = 0; n < size; n++) {
+        char ch;
+        if ((n & 511) == 0 && !read_sector(lba++))
+            return 0;
+        ch = (char)buf[n & 511];
+        if (ch == '\n' || ch == '\r') {
+            if (found)
+                break;
+            col = 0;
+        } else if (col < 5) {
+            col = ch == key[col] ? col + 1 : 99;
+            if (col == 5)
+                for (at = 0; at < 11; at++)
+                    name[at] = ' ';
+        } else if (col == 5) {
+            if (!found)
+                at = 0;
+            found = 1;
+            if (ch == '.')
+                at = 8;
+            else if (ch != ' ' && at < 11)
+                name[at++] = ch >= 'a' && ch <= 'z' ? (char)(ch - 32) : ch;
+        }
+    }
+    return found;
+}
+
+#ifdef FILES
+int file_find(uint32_t folder, const char name[11], uint32_t *cluster, uint32_t *size)
+{
+    const uint8_t *d = find(folder, name);
+    if (!d || (d[11] & 0x18))         /* a directory or the volume label */
+        return 0;
+    *cluster = entry_cluster(d);
+    *size = U32(d + 28);
+    return 1;
+}
+#endif
+
 int main(void)
 {
     uint32_t set, m, c, cfg = 0, folder = 0;

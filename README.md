@@ -176,7 +176,7 @@ It also writes into `<core-dir>/build/out/`:
 
 - `shell.cfg`, the shell's config file for the core's folder on the SD card (see HUD);
 - `NOTICES.TXT`, the licence notices that go with the bitstream (see Licence);
-- `core.cfg`, the Next firmware's file: `name=` and the information keys `maker=`, `year=`, `copyright=`, `licence=` and `author=` from `[core]`, each only when set, then the lines of `[core] firmware`.
+- `core.cfg`, the Next firmware's file: `name=` and the information keys `maker=`, `year=`, `copyright=`, `licence=` and `author=` from `[core]`, each only when set, then `game=` when `[core] game` is set, then the lines of `[core] firmware`.
 
 Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error. So does a clock above the limit of the board's clock buffers (Hardware and tool limits).
 
@@ -235,6 +235,7 @@ An option is read only from the section and key below. The tool ignores a key it
 | `dir` | 1 to 8 letters, digits, `_` or `-` | none, required | The core's folder on the SD card, `/machines/<dir>/`. The microcontroller finds it by its FAT short name. The build also puts it in the header of the bitstream, so give every core a `dir` of its own. |
 | `games` | `yes`, `no` | `no` | The game list in the HUD menu |
 | `files` | one file name extension, 1 to 3 letters or digits, no dot, any case | no picker | The file picker in the HUD menu, for files with that extension (File picker). Excludes `games` and `[sd] core`. |
+| `game` | a short file name, such as `PACMAN.NCR`: 1 to 8 letters, digits, `_`, `~` or `-`, a dot and 1 to 3 more | not written | The file that loads at start (The file that loads at start). Goes to `core.cfg` as `game=`. Needs `games = yes` or `files`. |
 | `maker`, `year`, `copyright`, `licence`, `author` | one line of text | not written | Information keys for `core.cfg` |
 | `firmware` | one entry a line | none | Lines for `core.cfg`, copied in order after the information keys |
 
@@ -841,7 +842,7 @@ With `timing = direct`, and on VGA with `stored`, the HUD measures the picture t
 - A tilemap and an attribute map, one byte per cell each. The attribute is the Spectrum's: ink, paper and bright. Bit 7, the Spectrum's flash bit, makes the cell transparent: the core's picture shows and the tile is not drawn.
 - Its 4 KB memory is one block RAM port for the microcontroller, which writes it, and one for the video side, which reads each cell's tile row and attribute during the cell before it.
 
-The bitstream loads the tiles into the HUD's memory, and nothing writes them after that: the ZX Spectrum character set from the ZX Spectrum 48K ROM (0x3D00 to 0x3FFF, Amstrad's copyright, used with Amstrad's permission), with an up arrow at 0x5E, `£` at 0x60 and `©` at 0x7F, as tile codes 32 to 127, plus tile 1, the diagonal half cell that draws the menu's colour stripes.
+The bitstream loads the tiles into the HUD's memory, and nothing writes them after that: the ZX Spectrum character set from the ZX Spectrum 48K ROM (0x3D00 to 0x3FFF, Amstrad's copyright, used with Amstrad's permission), with an up arrow at 0x5E, `£` at 0x60 and `©` at 0x7F, as tile codes 32 to 127, plus two more: tile 1, the diagonal half cell that draws the menu's colour stripes, and tile 2, a down arrow.
 
 The core's folder `/machines/<dir>/` holds `shell.cfg`, which the tool makes. At start the microcontroller looks for it, by the short name `dir` that the tool puts into the shell. With no `shell.cfg` there is no HUD: the core starts and DRIVE does nothing. The core starts at once in either case.
 
@@ -859,9 +860,20 @@ While the HUD is open the core gets no input: `joystick_0` and `joystick_1` are 
 
 The HUD shows over the core's picture, so a core whose video stops while it is in reset shows no HUD while a game or a picked file loads.
 
+### Long lists
+
+Games, Files and DIP switches show 12 rows at a time. A list with more has a grey footer in the box's last row. A list that fits has none.
+
+| | Rows above | Rows below |
+|---|---|---|
+| Yes | `↑ More` at the left | `More ↓` at the right |
+| No | `Start` at the left | `End` at the right |
+
+In Games and Files, right goes to the first row of the next page and left to the last row of the previous one. On the last page right goes to the last row, and on the first page left goes to the first.
+
 ## Game files
 
-A game is one `.ncr` file in the core's folder. At start, a game that is the only one in the folder loads. With more than one, or none, the menu opens at the list. With the game list on, the menu has **Games** after Resume: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. The errors are:
+A game is one `.ncr` file in the core's folder. With the game list on, the menu has **Games** after Resume: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. The list shows 12 games at a time (Long lists). The errors are:
 
 - `Read error`: the card gives no answer, an error, or no data for 200 ms. A core gives it too when it holds `ioctl_wait` for so long that 512 bytes take 500 ms.
 - `Bad file`: the header is wrong, or the file's length is not what the header says.
@@ -930,16 +942,32 @@ A game's settings file is in the core's folder, with the game file's short name 
 
 To create the file, the microcontroller takes a free entry in the folder's directory and the first free cluster from the FSInfo hint on, and marks it in every FAT copy. It then sets the FSInfo free cluster count to 0xFFFFFFFF, FAT32's value for unknown, and moves the hint past that cluster. A folder whose directory has no free entry cannot take a new settings file: Save then shows `Save error`.
 
+## The file that loads at start
+
+The line `game=` in the core's `core.cfg` on the SD card names a file in the core's folder:
+
+```
+game=PACMAN.NCR
+```
+
+The core loads it at start, with no key pressed. The build writes the line from `[core] game`, and a user can edit it, add it or delete it. The line starts with `game=` in lower case. The name is the file's short name, 8 characters, a dot and 3 more at the most, in any case. A file with a longer name has a short name too, such as `SONICT~1.SMS`. The Next's firmware skips the line. So does the microcontroller when it starts with anything else, such as `;`.
+
+With the game list on, a game that is the only one in the folder loads when `core.cfg` names none, or one that is not there. With several games, or none, the menu opens at the list.
+
+With the file picker, the picker opens when `core.cfg` names no file, or one that is not there.
+
+A named file that does not load shows its error, and the core stays in reset until a load works.
+
 ## File picker
 
 `[core] files = sms` gives the core a file picker, for a core that loads a plain file, such as a cartridge image. The user picks any file with that extension, in any folder of the card's FAT32 file system. The file needs no conversion.
 
-The menu then has **Files** after Resume, where the game list would be. At start the picker is open. The picker opens in the core's folder:
+The menu then has **Files** after Resume, where the game list would be. The picker opens in the core's folder:
 
 - `..`, the folder above, comes first in every folder but the root. Folders come next, with a `/` after the name, then the files with the extension. Folders and files are each in order of name, and case makes no difference.
 - Names are the long ones, or the short name when there is no long one. The HUD cuts a name that is wider than the row, and shows `?` for `^`, `` ` `` and any character outside ASCII.
 - Hidden and system entries do not show. An empty folder has only `..`, and an empty root says `Empty`.
-- The list shows 12 rows at a time. Moving past the last row or the first one shows the next or the previous rows. A folder can have any number of entries.
+- The list shows 12 rows at a time (Long lists). Moving past the last row or the first one shows the next or the previous page. A folder can have any number of entries.
 - Select opens a folder or loads a file. Back goes to the menu. The picker keeps its folder and row until the core is loaded again.
 
 Choosing a file loads it. The shell holds the core in reset, sends the file through the download port, then releases the core and closes the menu.

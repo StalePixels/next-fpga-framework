@@ -9,6 +9,7 @@
 # Amstrad's permission.
 
 01  01 03 07 0f 1f 3f 7f ff   # the lower right half, for the title's stripes
+02  00 10 10 10 54 38 10 00   # down arrow, the up arrow 5e upside down
 
 20  00 00 00 00 00 00 00 00   # ' '
 21  00 10 10 10 10 00 10 00   # '!'
