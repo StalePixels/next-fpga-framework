@@ -541,6 +541,19 @@ static void load_chosen(void)
         message(LIST_TITLE, errors[result]);
 }
 
+/* reads the core's folder and shows the list */
+static void show_list(void)
+{
+#ifdef FILES
+    show_part(folder_now, PART_FIRST);
+#else
+    message(LIST_TITLE, "Reading");
+    behind = S_MENU;
+    rows = (uint32_t)ncr_list(folder_now, games, MAX_GAMES);
+    show_first(S_LIST);
+#endif
+}
+
 /* select, left or right in the menu */
 static void menu_key(uint32_t pressed)
 {
@@ -559,11 +572,9 @@ static void menu_key(uint32_t pressed)
         if (rows)
             show(S_LIST);
         else
-            show_part(folder_now, PART_FIRST);
-#else
-        message(LIST_TITLE, "Reading");
-        rows = (uint32_t)ncr_list(folder_now, games, MAX_GAMES);
-        show_first(S_LIST);
+#endif
+            show_list();
+#ifndef FILES
     } else if (item == ITEM_DIPS) {
         memcpy(dip_edit, dip_cur, 8);
         show_first(S_DIPS);
@@ -586,6 +597,17 @@ void hud_run(void)
     uint32_t last = 0, held = 0, in, stable, pressed, s;
 
     build_items();
+    /* A core with a list has nothing to run yet: a game that is the only one
+     * loads, and otherwise the list is open. */
+    if (with_list) {
+        open = 1;
+        CONTROL = CTL_OPEN;
+        show_list();
+#ifndef FILES
+        if (rows == 1)
+            load_chosen();
+#endif
+    }
     for (;;) {
         CONTROL = (open ? CTL_OPEN : 0) | (hold ? CTL_RESET : 0);
 

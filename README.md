@@ -861,7 +861,7 @@ The HUD shows over the core's picture, so a core whose video stops while it is i
 
 ## Game files
 
-A game is one `.ncr` file in the core's folder. With the game list on, the menu has **Games** after Resume: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. The errors are:
+A game is one `.ncr` file in the core's folder. At start, a game that is the only one in the folder loads. With more than one, or none, the menu opens at the list. With the game list on, the menu has **Games** after Resume: the `.ncr` files in the folder, each by the name inside it. Choosing one loads it: the shell holds the core in reset, sends the file's ROM data through the download port, and releases the core when the file's CRC matches. The errors are:
 
 - `Read error`: the card gives no answer, an error, or no data for 200 ms. A core gives it too when it holds `ioctl_wait` for so long that 512 bytes take 500 ms.
 - `Bad file`: the header is wrong, or the file's length is not what the header says.
@@ -934,7 +934,7 @@ To create the file, the microcontroller takes a free entry in the folder's direc
 
 `[core] files = sms` gives the core a file picker, for a core that loads a plain file, such as a cartridge image. The user picks any file with that extension, in any folder of the card's FAT32 file system. The file needs no conversion.
 
-The menu then has **Files** after Resume, where the game list would be. The picker opens in the core's folder:
+The menu then has **Files** after Resume, where the game list would be. At start the picker is open. The picker opens in the core's folder:
 
 - `..`, the folder above, comes first in every folder but the root. Folders come next, with a `/` after the name, then the files with the extension. Folders and files are each in order of name, and case makes no difference.
 - Names are the long ones, or the short name when there is no long one. The HUD cuts a name that is wider than the row, and shows `?` for `^`, `` ` `` and any character outside ASCII.
