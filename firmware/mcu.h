@@ -13,7 +13,8 @@ void *memcpy(void *dst, const void *src, unsigned n);
 
 #define REG(n) (*(volatile uint32_t *)(0x80000000u + 4u * (n)))
 #define SPI_DATA  REG(0)   /* write: send a byte; read: bits 7..0 received, bit 8 busy */
-#define SPI_CTRL  REG(1)   /* bit 0: chip select 0 active, bit 1: fast clock */
+#define SPI_CTRL  REG(1)   /* bit 0: chip select active, bit 1: fast clock, bit 2: which
+                            * one of the two chip selects. The core gets that card too */
 #define TIMER     REG(2)   /* free-running count of microcontroller clocks */
 #define SETTINGS  REG(3)   /* settings and status for the shell, S_* */
 #define INPUT     REG(4)   /* menu input, 1 = pressed */
@@ -55,6 +56,7 @@ void *memcpy(void *dst, const void *src, unsigned n);
                            * and reads 0 in a build that never gives it */
 
 #define SPI_FAST  0x02u
+#define SPI_CARD1 0x04u
 #define RUN_BUSY  0x01u
 #define RUN_GOOD  0x02u
 

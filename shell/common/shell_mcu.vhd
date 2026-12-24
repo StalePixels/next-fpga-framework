@@ -3,7 +3,7 @@
 --
 -- The shell's microcontroller: SERV (RISC-V RV32I, bit-serial, no CSRs) with
 -- its register file in LUT RAM, a 16 KB RAM for program and data, an SPI
--- port for the SD card on chip select 0, a counter, a settings register,
+-- port for the two SD card slots, a counter, a settings register,
 -- the HUD's menu input and control, the HUD memory's write port, and the
 -- microcontroller side of the download port (shell_ioctl).
 --
@@ -24,8 +24,9 @@
 --   0x00000000  RAM
 --   0x80000000  SPI data: a write sends bits 7..0; a read gives the byte
 --               received last in bits 7..0 and busy in bit 8
---   0x80000004  SPI control: bit 0 chip select 0 active, bit 1 fast clock
---               (i_clk / 2; otherwise i_clk / 32)
+--   0x80000004  SPI control: bit 0 chip select active, bit 1 fast clock
+--               (i_clk / 2; otherwise i_clk / 32), bit 2 to o_sd_card. Bit 2
+--               changes only while bit 0 is 0.
 --   0x80000008  counter: i_clk cycles, read only
 --   0x8000000C  settings: bits 4..0 to o_settings, bit 5 to o_ps2_mode. The
 --               first write raises o_settings_read.
@@ -46,7 +47,7 @@
 --               with MOSI high; a read gives busy in bit 0, high until the
 --               last byte is there and the core side has taken it, and in
 --               bit 1 whether the CRC is 0. The CRC-32 has the polynomial
---               0x04C11DB7, starts from all ones when chip select 0 goes
+--               0x04C11DB7, starts from all ones when a chip select goes
 --               active and takes the high bit of each byte first, so it is
 --               0 after data that ends with its own CRC, high byte first.
 --   0x80000034  refresh rate: a read gives i_video_2 in bit 0; a write puts
@@ -74,6 +75,8 @@ entity shell_mcu is
       i_reset    : in  std_logic;
 
       o_sd_cs_n  : out std_logic;
+      o_sd_card  : out std_logic;   -- the chip select that o_sd_cs_n is for, 0
+                                    -- or 1. It stays when the core has the card
       o_sd_sclk  : out std_logic;
       o_sd_mosi  : out std_logic;
       i_sd_miso  : in  std_logic;
@@ -244,6 +247,7 @@ architecture rtl of shell_mcu is
    signal spi_in    : std_logic := '0';
    signal spi_cs    : std_logic := '0';
    signal spi_fast  : std_logic := '0';
+   signal spi_card  : std_logic := '0';
    signal counter   : unsigned(31 downto 0) := (others => '0');
    signal settings  : std_logic_vector(4 downto 0) := "00111";
    signal ps2_mode  : std_logic := '1';
@@ -484,7 +488,7 @@ begin
                io_rdt(7 downto 0) <= spi_shift;
                io_rdt(8) <= spi_busy;
             when "0001" =>
-               io_rdt(1 downto 0) <= spi_fast & spi_cs;
+               io_rdt(2 downto 0) <= spi_card & spi_fast & spi_cs;
             when "0010" =>
                io_rdt <= std_logic_vector(counter);
             when "0011" =>
@@ -539,6 +543,7 @@ begin
                when "0001" =>
                   spi_cs   <= dbus_dat(0);
                   spi_fast <= dbus_dat(1);
+                  spi_card <= dbus_dat(2);
                when "0011" =>
                   settings <= dbus_dat(4 downto 0);
                   ps2_mode <= dbus_dat(5);
@@ -560,6 +565,7 @@ begin
             spi_sclk <= '0';
             spi_cs   <= '0';
             spi_fast <= '0';
+            spi_card <= '0';
             settings <= "00111";
             ps2_mode <= '1';
             set_read <= '0';
@@ -639,6 +645,7 @@ begin
    end generate;
 
    o_sd_cs_n  <= not spi_cs;
+   o_sd_card  <= spi_card;
    o_sd_sclk  <= spi_sclk;
    o_sd_mosi  <= spi_shift(7) or spi_run;
    o_settings <= settings;

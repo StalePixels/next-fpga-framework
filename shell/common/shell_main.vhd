@@ -21,7 +21,8 @@
 -- shares the SRAM port with the core (shell_sram_share).
 --
 -- The microcontroller (shell_mcu, on i_clk_shell) reads the Next's machine
--- settings from the SD card on chip select 0 at start. The core gets them on
+-- settings from the SD card at start. There are two card slots, and it takes
+-- the card that has the Next's config.ini. The core gets the settings on
 -- its settings port: bit 0 scandoubler, bit 1 50_60hz, bit 2 hdmisound,
 -- bit 3 SD card found, bit 4 FAT32 found. Until the microcontroller has
 -- read them, and when it cannot, the three settings are 1. The VGA scan
@@ -152,6 +153,7 @@ architecture rtl of shell_main is
    signal mcu_settings   : std_logic_vector(4 downto 0);
    signal settings       : std_logic_vector(4 downto 0);   -- on i_clk_core(0)
    signal sd_cs_n        : std_logic;
+   signal sd_card        : std_logic;   -- the chip select of the card in use
    signal sd_sclk        : std_logic;
    signal sd_mosi        : std_logic;
    signal mcu_control    : std_logic_vector(2 downto 0);
@@ -357,6 +359,7 @@ begin
       i_clk      => i_clk_shell,
       i_reset    => shell_reset,
       o_sd_cs_n  => sd_cs_n,
+      o_sd_card  => sd_card,
       o_sd_sclk  => sd_sclk,
       o_sd_mosi  => sd_mosi,
       i_sd_miso  => i_board.sd_miso,
@@ -480,7 +483,8 @@ begin
    end generate;
 
    ------------------------------------------------------------------
-   -- SD card: chip select 0 to the microcontroller, then to the core
+   -- SD card: to the microcontroller, then to the core. sd_card says on which
+   -- of the two chip selects, and changes only while the card is deselected
    ------------------------------------------------------------------
 
    gen_sd : if SD_TO_CORE generate
@@ -1211,7 +1215,8 @@ begin
       o_board.ps2_data_oe <= ps2_low(2);
       o_board.ps2_pin6_oe <= ps2_low(1);
       o_board.ps2_pin2_oe <= ps2_low(0);
-      o_board.sd_cs0_n    <= card_cs_n;    -- chip select 1 stays high
+      o_board.sd_cs0_n    <= card_cs_n or sd_card;
+      o_board.sd_cs1_n    <= card_cs_n or not sd_card;
       o_board.sd_sclk     <= card_sclk;
       o_board.sd_mosi     <= card_mosi;
       o_board.audioext_l  <= pin_l;

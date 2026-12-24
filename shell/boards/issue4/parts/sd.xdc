@@ -12,5 +12,5 @@
 
 set_max_delay -datapath_only 9.000 \
    -from [get_clocks -of_objects [get_pins -hierarchical -filter {NAME =~ clocks/*/CLKOUT*}]] \
-   -to [get_ports {sd_cs0_n_o sd_sclk_o sd_mosi_o}]
+   -to [get_ports {sd_cs0_n_o sd_cs1_n_o sd_sclk_o sd_mosi_o}]
 set_max_delay -datapath_only 6.000 -from [get_ports sd_miso_i]

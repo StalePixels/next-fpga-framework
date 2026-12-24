@@ -11,6 +11,7 @@
 #    6 ns   MISO at the pin to the edge that takes it
 
 INST "sd_cs0_n_o" TNM = "TNM_SD_OUT";
+INST "sd_cs1_n_o" TNM = "TNM_SD_OUT";
 INST "sd_sclk_o" TNM = "TNM_SD_OUT";
 INST "sd_mosi_o" TNM = "TNM_SD_OUT";
 INST "sd_miso_i" TNM = "TNM_SD_IN";

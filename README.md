@@ -782,7 +782,7 @@ A core's own constraint file must not constrain the SRAM or SD card pins again. 
 
 ## SD card
 
-`core.ini` `[sd] core = yes` gives the core the SD card on chip select 0, to use with its own SPI controller. Chip select 1 stays high.
+`core.ini` `[sd] core = yes` gives the core the SD card, to use with its own SPI controller. It gets the card that the shell found (Which card), and does not see which one that is.
 
 The handover, once after each power-on or reboot:
 
@@ -798,9 +798,15 @@ The SPI clock can be up to 12.5 MHz. The build checks the pins for a controller 
 
 The HUD works without the card, but the game list and the file picker need it. So a core with the card has neither: the tool stops with an error when `core.ini` asks for both, and the HUD leaves the game list out when the core has the card.
 
+## Which card
+
+A Next can have two SD cards, and start from either. The core cannot see which one the Next used, so the microcontroller looks for the Next's own `/machines/next/config.ini` at start: on chip select 0, then on 1. The card that has it is the one. When both have it, or neither does, chip select 0 is.
+
+The settings, game files and `shell.cfg` all come from that card, and it is the one that a core with `[sd] core = yes` gets.
+
 ## Machine settings
 
-The shell's microcontroller reads the Next's machine settings from `/machines/next/config.ini` on the SD card at start, and the shell uses them from then on. The core gets them on `settings`:
+The shell's microcontroller reads the Next's machine settings from `/machines/next/config.ini` on the SD card at start (Which card), and the shell uses them from then on. The core gets them on `settings`:
 
 | Bit | Meaning |
 |---|---|
@@ -1021,7 +1027,7 @@ These hold for every core on these boards. Each says why, and what to do.
 
 ### SD card and other pins
 
-- **The two SD card selects share the clock and both data lines.** Chip select 0 is the card that the shell and the Next's firmware use. Chip select 1 stays high, or a second card answers too. The flash has pins of its own.
+- **The two SD card selects share the clock and both data lines.** The shell uses one of the two cards (Which card), and the select of the other one stays high. A card that never got `CMD0` in SPI mode takes commands whatever its select says, so the shell sends one to both cards first. The flash has pins of its own.
 - **Every pin a board has needs a level, used or not.** Chip selects and strobes rest high, and shared lines are released. `BOARD_OUT_IDLE` in `shell_pins_pkg.vhd` has the level of each. A new shell part starts from it.
 - **The PS/2 socket has two ports, and a setting exchanges them.** The shell deals with it (PS/2 ports).
 

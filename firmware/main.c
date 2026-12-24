@@ -1,8 +1,8 @@
 /* StalePixels FPGA Framework: microcontroller program
  * SPDX-License-Identifier: MPL-2.0
  *
- * Reads the Next's machine settings from /machines/next/config.ini on the
- * SD card (SPI, chip select 0, FAT32) and hands them to the shell, then
+ * Finds the SD card (SPI, FAT32) with the Next's /machines/next/config.ini, on
+ * either chip select, and hands the machine settings in it to the shell. Then
  * runs the HUD when the core's folder /machines/<dir>/ has a shell.cfg.
  *
  * There are two programs. The one for the game list lists and loads game
@@ -45,6 +45,7 @@ void *memcpy(void *dst, const void *src, unsigned n)
 }
 
 ALIGNED uint8_t buf[512];
+static uint32_t card;                 /* 0, or SPI_CARD1 */
 static uint8_t hc;                    /* card takes block addresses */
 static uint8_t spc;                   /* sectors in a cluster */
 static uint32_t fat_lba, data_lba;
@@ -141,16 +142,28 @@ static uint8_t block_cmd(uint32_t n, uint32_t lba)
     return cmd(n, hc ? lba : lba << 9, 0x01);
 }
 
-static int sd_init(void)
+/* the card on the chip select in card, to SPI mode */
+static int go_idle(void)
 {
-    uint32_t t, v2 = 0;
     int i;
-
-    SPI_CTRL = 0;
+    SPI_CTRL = card;
     receive(10);
     for (i = 11; cmd(0, 0, 0x95) != 0x01;)
         if (!--i)
             return 0;
+    return 1;
+}
+
+static int sd_init(void)
+{
+    uint32_t t, v2 = 0;
+
+    hc = 0;
+#ifdef FILES
+    buf_lba = 0;
+#endif
+    if (!go_idle())
+        return 0;
     if (cmd(8, 0x1aa, 0x87) == 0x01) {
         if ((receive(3) & 0x0f) != 0x01 || spi(0xff) != 0xaa)
             return 0;
@@ -173,7 +186,7 @@ static int sd_init(void)
     if (!hc && cmd(16, 512, 0x01) != 0)
         return 0;
     deselect();
-    SPI_CTRL = SPI_FAST;
+    SPI_CTRL = card | SPI_FAST;
     return 1;
 }
 
@@ -898,23 +911,41 @@ static uint32_t read_config(uint32_t c, uint32_t size, uint32_t set)
 
 int main(void)
 {
-    uint32_t set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND | S_PS2;
-    uint32_t m = 0, c, cfg = 0, folder = 0;
+    uint32_t set, m, c, cfg = 0, folder = 0;
     const uint8_t *d;
+    int i;
     ALIGNED char dir[12];
 
-    if (sd_init()) {
-        set |= S_SD;
-        c = fat_init();
-        if (c) {
-            set |= S_FAT32;
-            d = find(c, "MACHINES   ");
-            if (d) {
-                m = entry_cluster(d);
-                if ((d = find(m, "NEXT       ")) && (d = find(entry_cluster(d), "CONFIG  INI")))
-                    set = read_config(entry_cluster(d), U32(d + 28), set);
+    /* A card that is not in SPI mode yet takes commands whatever its chip
+     * select says, so the second card goes there before the first one gets
+     * more than CMD0. */
+    card = SPI_CARD1;
+    go_idle();
+    deselect();
+
+    /* The Next starts from either card. The one with its config.ini is the one
+     * to use: chip select 0, then 1, then 0 again when neither has it. */
+    for (i = 0;; i++) {
+        card = i & 1 ? SPI_CARD1 : 0;
+        set = S_SCANDOUBLER | S_60HZ | S_HDMISOUND | S_PS2;
+        m = 0;
+        d = 0;
+        if (sd_init()) {
+            set |= S_SD;
+            c = fat_init();
+            if (c) {
+                set |= S_FAT32;
+                if ((d = find(c, "MACHINES   "))) {
+                    m = entry_cluster(d);
+                    if ((d = find(m, "NEXT       ")))
+                        d = find(entry_cluster(d), "CONFIG  INI");
+                }
             }
         }
+        if (d)
+            set = read_config(entry_cluster(d), U32(d + 28), set);
+        if (d || i == 2)
+            break;
     }
     /* the first write also tells the shell that it has the settings: the
      * PS/2 keyboard starts then, on the pins that S_PS2 gives */
