@@ -55,9 +55,9 @@ shell/
     shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
     shell_mcu_program_files_pkg.vhd  the same package, with the program that has the
                           file picker
-  third_party/          files of others, copied unchanged: the HDMI serialisers
-    serv/                 SERV
-  serv_ise/             ISE copy of the SERV file that uses $clog2 (tools/serv_ise.py)
+  third_party/          repos of others, as git submodules (Third-party files)
+    serv/                 SERV, from a fork that adds ise/
+    zxnext/               the ZX Spectrum Next core, for its HDMI serialisers
   boards/
     issue2/             board top, pin file (.ucf) and ISE build scripts
     issue4/             board top, pin file (.xdc) and Vivado build script
@@ -70,7 +70,7 @@ shell/
     vivado_build.tcl    the Vivado build, used by issue4 and issue5
 tools/
   shelltool.py          the preprocessing tool
-  serv_ise.py           writes shell/serv_ise/
+  serv_ise.py           writes ise/ in a checkout of the SERV fork
   regress.py            the regression build: all three boards and a table of results
   release.py            writes the release archive
 firmware/               the microcontroller program in C, its font, and its build script
@@ -130,6 +130,14 @@ A core can also leave out VGA or HDMI (Video), and have the matrix keyboard type
 The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg`, `shell.cfg` and `NOTICES.TXT`. Game files come from `shelltool.py ncr`.
 
 ## Building a core
+
+Some of the shell's files come from git submodules. Clone this repo, or a core that has it as a submodule, with `--recurse-submodules`. In a clone made without that, run:
+
+```
+git submodule update --init --recursive
+```
+
+`prepare` stops with an error when a submodule is empty.
 
 Run the preprocessing tool first. It needs Python 3.9 or later and nothing outside the standard library.
 
@@ -1110,16 +1118,16 @@ HDMI audio costs the most, so leave it out first when a core does not fit. The n
 
 ## Release
 
-`python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller programs, the tools, and Kitchen Sink. The shell's version is in `VERSION`, and the HUD's About shows it.
+`python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller programs, the tools, and Kitchen Sink. The files that the shell uses from its submodules are in the archive too. The shell's version is in `VERSION`, and the HUD's About shows it.
 
 ## Third-party files
 
-The files in `shell/third_party/` are unchanged copies, each with its own licence:
+The folders in `shell/third_party/` are git submodules, each at a fixed commit:
 
-- `hdmi_out_xilinx_s6.vhd` (Issue 2 HDMI serialiser) and `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5) are by Davor Jadrijevic. They come from `cores/zxnext/src/video/hdmi/xilinx/` of the ZX Spectrum Next core, <https://gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA>, at commit `19bd117856bb522e93f65d47bbe79677ff6488bd`.
-- `serv/` is SERV, from the `rtl/` directory of <https://github.com/olofk/serv> at commit `f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8`.
+- `zxnext/` is the ZX Spectrum Next core, <https://gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA>, at commit `b047011d82bf3086f2b7db76451c6254506f5fe8`. The shell uses two files from its `cores/zxnext/src/video/hdmi/xilinx/`, both by Davor Jadrijevic: `hdmi_out_xilinx_s6.vhd` (Issue 2 HDMI serialiser) and `hdmi_out_xilinx_a7.vhd` (Issue 4 and 5). The submodule is shallow, because that repo is large.
+- `serv/` is the branch `specnext` of <https://github.com/StalePixels/serv-for-SpecNext>, a fork of <https://github.com/olofk/serv>. The branch is SERV at commit `f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8` with the folder `ise/` added. `rtl/` is SERV's own, unchanged.
 
-The shell uses `serv_top` and `serv_rf_ram_if` with its own register file RAM, in place of SERV's `serv_rf_top`. ISE does not accept `$clog2`, so `tools/serv_ise.py` writes `shell/serv_ise/serv_rf_ram_if.v`, the one file that uses it, with each `$clog2` replaced by its value for the shell's SERV build. Nothing else in that copy changes.
+The shell uses `serv_top` and `serv_rf_ram_if` with its own register file RAM, in place of SERV's `serv_rf_top`. ISE does not accept `$clog2`, so the Issue 2 build takes `ise/serv_rf_ram_if.v` in place of `rtl/serv_rf_ram_if.v`, the one file of those the shell uses that has it. In the copy, each `$clog2` is replaced by its value for the shell's SERV build, and nothing else changes. `tools/serv_ise.py <serv-checkout>` writes the copy. A build does not run it: use it on a checkout of the fork when the fork moves to another version of SERV.
 
 ## Pin files
 
@@ -1155,8 +1163,8 @@ The shell is under the Mozilla Public License 2.0, in `LICENSE`. A core that use
 
 These parts have other notices, and they do not limit the licence of a core either:
 
-- the two HDMI serialiser files in `shell/third_party/`: BSD 2-clause, in each file;
-- SERV, in `shell/third_party/serv/` and `shell/serv_ise/`: ISC, in `shell/third_party/serv/LICENSE`;
+- the two HDMI serialiser files that the shell uses from `shell/third_party/zxnext/`: BSD 2-clause, in each file;
+- SERV, in `shell/third_party/serv/`: ISC, in `shell/third_party/serv/LICENSE`;
 - the pin assignments in `shell/boards/issue2/shell_issue2.ucf`: the BSD-type notice of their authors, in the file;
 - the HUD font in `firmware/font.txt`, which is also in `shell_hud_font_pkg.vhd`: the ZX Spectrum ROM character set, Amstrad's copyright, used with Amstrad's permission.
 

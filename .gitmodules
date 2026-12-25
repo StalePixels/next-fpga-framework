@@ -1,0 +1,7 @@
+[submodule "shell/third_party/serv"]
+	path = shell/third_party/serv
+	url = https://github.com/StalePixels/serv-for-SpecNext.git
+[submodule "shell/third_party/zxnext"]
+	path = shell/third_party/zxnext
+	url = https://gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA.git
+	shallow = true

@@ -24,9 +24,10 @@ project set speed   -2
 project set "Preferred Language" VHDL
 
 foreach f [concat $gen_files $core_files $shell_files \
-      [list $shell_dir/serv_ise/serv_rf_ram_if.v \
+      [list $shell_dir/third_party/serv/ise/serv_rf_ram_if.v \
             $shell_dir/boards/shell_reboot_s6.vhd \
-            $shell_dir/third_party/hdmi_out_xilinx_s6.vhd $here/shell_top_issue2.vhd \
+            $shell_dir/third_party/zxnext/cores/zxnext/src/video/hdmi/xilinx/hdmi_out_xilinx_s6.vhd \
+            $here/shell_top_issue2.vhd \
             $here/shell_issue2.ucf] $constraint_files] {
    xfile add $f
 }

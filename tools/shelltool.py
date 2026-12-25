@@ -67,6 +67,13 @@ import struct
 import sys
 import zlib
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# The files of others that the shell uses, from the framework's submodules.
+SERV = ROOT / "shell" / "third_party" / "serv"
+HDMI_OUT = (ROOT / "shell" / "third_party" / "zxnext" / "cores" / "zxnext" / "src" / "video"
+            / "hdmi" / "xilinx")
+
 INPUT_HZ = 50_000_000
 
 # The shell's own clock: RESET button logic and the ICAP reboot. ICAP on the
@@ -527,8 +534,6 @@ def leading_comment(path, mark, start=""):
 def notices(core):
     """The notices that go with a bitstream: the shell's licence, and the text
     that the licences of the third-party parts ask for."""
-    root = pathlib.Path(__file__).resolve().parent.parent
-    third = root / "shell" / "third_party"
     own = f"{core['name']}\n"
     if core["licence"]:
         own += f"The core's own licence: {core['licence']}\n"
@@ -537,10 +542,11 @@ def notices(core):
          "The shell in this bitstream is under the Mozilla Public License 2.0,\n"
          "https://mozilla.org/MPL/2.0/. Its source:\n"
          "https://github.com/StalePixels/next-fpga-framework"),
-        ("HDMI serialiser", leading_comment(third / "hdmi_out_xilinx_s6.vhd", "--", "Copyright")),
-        ("SERV", (third / "serv" / "LICENSE").read_text().strip()),
+        ("HDMI serialiser",
+         leading_comment(HDMI_OUT / "hdmi_out_xilinx_s6.vhd", "--", "Copyright")),
+        ("SERV", (SERV / "LICENSE").read_text().strip()),
         ("Issue 2 pin assignments",
-         leading_comment(root / "shell" / "boards" / "issue2" / "shell_issue2.ucf", "#",
+         leading_comment(ROOT / "shell" / "boards" / "issue2" / "shell_issue2.ucf", "#",
                          "ZX Spectrum Next Issue 2")),
         ("HUD font", "The ZX Spectrum ROM character set is copyright Amstrad, and is used with\n"
                      "Amstrad's permission."),
@@ -1906,7 +1912,14 @@ def build_settings(vp, inputs, core, parts):
     return "".join(line + "\n" for line in lines)
 
 
+def check_submodules():
+    for path in (SERV / "ise", HDMI_OUT):
+        if not path.is_dir():
+            raise ToolError(f"{path} not found. Run: git submodule update --init --recursive")
+
+
 def prepare(core_dir, overlays):
+    check_submodules()
     clocks, video, audio, inputs, files, core, parts = read_core(core_dir, overlays)
     vplan = plan_video(video, clocks[0][1])
     gen = core_dir / "build" / "gen"

@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: ISE copy of SERV
 # SPDX-License-Identifier: MPL-2.0
-"""Writes shell/serv_ise/: copies of the SERV files that use $clog2, with
-each $clog2(...) replaced by its value for the shell's SERV build (W = 1,
-register file width 2, no CSRs). ISE 14.7 does not accept $clog2 in
-parameters (HDLCompiler:815). Nothing else in the files changes.
+"""Writes ise/ in a checkout of the SERV fork
+(https://github.com/StalePixels/serv-for-SpecNext, branch specnext): copies of the files in
+its rtl/ that use $clog2 and that the shell compiles, with each $clog2(...)
+replaced by its value for the shell's SERV build (W = 1, register file width
+2, no CSRs). ISE 14.7 does not accept $clog2 in parameters (HDLCompiler:815).
+Nothing else in the files changes.
 
-    serv_ise.py
+The fork holds the result, so a build does not run this. It is for a change of
+the fork to another version of SERV, or of the values below.
+
+    serv_ise.py <serv-checkout>
 """
 
 import pathlib
 import sys
-
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-SRC = ROOT / "shell" / "third_party" / "serv"
-DST = ROOT / "shell" / "serv_ise"
 
 
 def clog2(n):
@@ -36,17 +37,21 @@ VALUES = {
 
 
 def main():
-    DST.mkdir(exist_ok=True)
+    if len(sys.argv) != 2:
+        sys.exit("usage: serv_ise.py <serv-checkout>")
+    serv = pathlib.Path(sys.argv[1])
+    out = serv / "ise"
+    out.mkdir(exist_ok=True)
     for name, table in VALUES.items():
-        text = (SRC / name).read_text()
+        text = (serv / "rtl" / name).read_text()
         for expr, value in table.items():
             if expr not in text:
                 sys.exit(f"serv_ise: {expr} not found in {name}")
             text = text.replace(expr, str(value))
         if "$clog2" in text:
             sys.exit(f"serv_ise: {name} still has $clog2")
-        (DST / name).write_text(text)
-        print(f"wrote {DST / name}")
+        (out / name).write_text(text)
+        print(f"wrote {out / name}")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,8 @@
 #   core_files   the core's HDL files, listed in build/gen/sources.txt
 #   shell_files  the shell's HDL files that every board uses. SERV's
 #                serv_rf_ram_if.v is not in it: Vivado takes SERV's own
-#                file, ISE the copy in shell/serv_ise (tools/serv_ise.py).
+#                file, ISE the copy in ise/ of the same submodule
+#                (tools/serv_ise.py).
 #   data_files   the core's memory files, listed in build/gen/data.txt
 #   constraint_files  the pin files of the shell's parts in this build, then
 #                the core's own for this board
@@ -36,16 +37,16 @@ set shell_files [list \
    $shell_dir/common/shell_event_gate.vhd \
    $shell_dir/common/shell_hud_font_pkg.vhd \
    $shell_dir/common/shell_hud.vhd \
-   $shell_dir/third_party/serv/serv_top.v \
-   $shell_dir/third_party/serv/serv_state.v \
-   $shell_dir/third_party/serv/serv_decode.v \
-   $shell_dir/third_party/serv/serv_immdec.v \
-   $shell_dir/third_party/serv/serv_bufreg.v \
-   $shell_dir/third_party/serv/serv_bufreg2.v \
-   $shell_dir/third_party/serv/serv_ctrl.v \
-   $shell_dir/third_party/serv/serv_alu.v \
-   $shell_dir/third_party/serv/serv_rf_if.v \
-   $shell_dir/third_party/serv/serv_mem_if.v \
+   $shell_dir/third_party/serv/rtl/serv_top.v \
+   $shell_dir/third_party/serv/rtl/serv_state.v \
+   $shell_dir/third_party/serv/rtl/serv_decode.v \
+   $shell_dir/third_party/serv/rtl/serv_immdec.v \
+   $shell_dir/third_party/serv/rtl/serv_bufreg.v \
+   $shell_dir/third_party/serv/rtl/serv_bufreg2.v \
+   $shell_dir/third_party/serv/rtl/serv_ctrl.v \
+   $shell_dir/third_party/serv/rtl/serv_alu.v \
+   $shell_dir/third_party/serv/rtl/serv_rf_if.v \
+   $shell_dir/third_party/serv/rtl/serv_mem_if.v \
    $shell_dir/common/shell_mcu_program_pkg.vhd \
    $shell_dir/common/shell_mcu.vhd \
    $shell_dir/common/shell_ioctl.vhd \

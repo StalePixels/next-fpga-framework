@@ -59,7 +59,7 @@ if {$settings(order) eq "listed"} {
 }
 
 add_files [concat $gen_files $core_files $shell_files \
-   $shell_dir/third_party/serv/serv_rf_ram_if.v $board_files]
+   $shell_dir/third_party/serv/rtl/serv_rf_ram_if.v $board_files]
 foreach f $data_files {
    add_files -norecurse $f
    set_property file_type {Memory File} [get_files $f]
