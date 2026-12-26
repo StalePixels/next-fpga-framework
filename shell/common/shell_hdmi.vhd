@@ -4,9 +4,9 @@
 -- HDMI video: frame-locked line buffers.
 --
 -- Write side, on i_clk (the core's video clock): the core's visible pixels
--- go into a buffer of four lines, full 24-bit colour. Line 0
--- is the first visible line after VBlank. A frame start toggles a flag for
--- the HDMI side.
+-- go into a buffer of HDMI_BUF_LINES lines, with HDMI_COLOUR_BITS bits for each
+-- colour. Line 0 is the first visible line after VBlank. A frame start toggles a
+-- flag for the HDMI side.
 --
 -- Read side, on i_clk_hdmi: a CEA-861 timing generator (shell_video_pkg).
 -- Counters start at the first active pixel. At the end of line
@@ -28,7 +28,7 @@
 -- area is black.
 --
 -- When the picture starts well down the HDMI frame, RATE_FRAME_LINE moves
--- the frame flag to an earlier core line, so the four lines still hold what
+-- the frame flag to an earlier core line, so the buffer still holds what
 -- HDMI shows. The flag then comes at the start of that line's HBlank, which
 -- the core must give during VBlank too.
 --
@@ -55,9 +55,10 @@
 -- o_vs_1), for shell_hdmi_out or shell_hdmi_video_out to encode. Syncs are active
 -- low, as CEA-861 480p and 576p need.
 --
--- A line holds 2 ** HDMI_X_BITS pixels: 512, or 1024 for a core with a wider
--- picture. tools/shelltool.py picks it, and checks the timing against the
--- four lines (HDMI_BUFFER_LINES).
+-- In a buffer of four lines, a line holds 2 ** HDMI_X_BITS pixels: 512, or 1024
+-- for a core with a wider picture. In a deeper one it holds HDMI_SRC_WIDTH, so no
+-- block RAM goes to pixels that are never there. tools/shelltool.py checks the
+-- timing against the number of lines.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -94,7 +95,8 @@ end entity;
 
 architecture rtl of shell_hdmi is
 
-   constant LINE_BITS : positive := 2;   -- four lines
+   constant LINE_BITS : positive := HDMI_LINE_BITS;
+   constant C_BITS    : positive := HDMI_COLOUR_BITS;
    constant X_BITS    : positive := HDMI_X_BITS;
    constant VS_FROM   : rate_t   := (RATE_V_SYNC_START(0) - 1, RATE_V_SYNC_START(1) - 1);
    constant VS_TO     : rate_t   := (RATE_V_SYNC_END(0) - 1, RATE_V_SYNC_END(1) - 1);
@@ -150,19 +152,35 @@ architecture rtl of shell_hdmi is
 
    subtype x_t      is unsigned(X_BITS - 1 downto 0);
    subtype slot_t   is unsigned(LINE_BITS - 1 downto 0);
-   type    buffer_t is array (0 to 2 ** (LINE_BITS + X_BITS) - 1) of std_logic_vector(7 downto 0);
+   subtype colour_t is std_logic_vector(C_BITS - 1 downto 0);
 
-   -- one buffer per colour. With 512-pixel lines, 2048 x 8, each fits one
-   -- 18 Kbit block RAM.
-   signal buf_r     : buffer_t := (others => (others => '0'));
-   signal buf_g     : buffer_t := (others => (others => '0'));
-   signal buf_b     : buffer_t := (others => (others => '0'));
+   -- the buffer line after this one
+   function next_line(line : slot_t) return slot_t is
+   begin
+      if line = HDMI_BUF_LINES - 1 then
+         return to_unsigned(0, LINE_BITS);
+      end if;
+      return line + 1;
+   end function;
+
+   -- a colour at 8 bits: its bits, repeated from the top
+   function widen(c : colour_t) return std_logic_vector is
+      variable w : std_logic_vector(7 downto 0);
+   begin
+      for i in 0 to 7 loop
+         w(7 - i) := c(C_BITS - 1 - i mod C_BITS);
+      end loop;
+      return w;
+   end function;
 
    -- write side
    signal hb_d      : std_logic := '1';
    signal vb_d      : std_logic := '1';
    signal wline     : slot_t := (others => '0');
    signal wx        : x_t := (others => '0');
+   signal wline_now : slot_t;      -- where the pixel at the input goes
+   signal wx_now    : x_t;
+   signal wr        : std_logic;
    signal frame_tgl : std_logic := '0';
 
    -- HDMI side
@@ -185,8 +203,7 @@ architecture rtl of shell_hdmi is
    signal rx         : x_t := (others => '0');
    signal racc       : natural range 0 to HDMI_X_WRAP - 1 := 0;
 
-   signal raddr      : unsigned(LINE_BITS + X_BITS - 1 downto 0);
-   signal rdata      : std_logic_vector(23 downto 0) := (others => '0');
+   signal rdata      : std_logic_vector(3 * C_BITS - 1 downto 0);
 
    signal de_0, hs_0, vs_0, pic_0 : std_logic;
    signal de_1       : std_logic := '0';
@@ -201,34 +218,32 @@ begin
    -- write side
    ------------------------------------------------------------------
 
+   process (wline, wx, hb_d, vb_d, i_hblank, i_vblank)
+   begin
+      wline_now <= wline;
+      wx_now    <= wx;
+      if vb_d = '1' and i_vblank = '0' then
+         wline_now <= (others => '0');
+         wx_now    <= (others => '0');
+      elsif hb_d = '0' and i_hblank = '1' then
+         wline_now <= next_line(wline);
+         wx_now    <= (others => '0');
+      end if;
+   end process;
+
+   wr <= i_ce_pix and not i_hblank and not i_vblank;
+
    process (i_clk)
-      variable line_v : slot_t;
-      variable x_v    : x_t;
    begin
       if rising_edge(i_clk) then
          if i_ce_pix = '1' then
-            hb_d   <= i_hblank;
-            vb_d   <= i_vblank;
-            line_v := wline;
-            x_v    := wx;
-            if hb_d = '0' and i_hblank = '1' then
-               line_v := line_v + 1;
-               x_v    := (others => '0');
+            hb_d  <= i_hblank;
+            vb_d  <= i_vblank;
+            wline <= wline_now;
+            wx    <= wx_now;
+            if wr = '1' and wx_now /= (wx_now'range => '1') then
+               wx <= wx_now + 1;
             end if;
-            if vb_d = '1' and i_vblank = '0' then
-               line_v    := (others => '0');
-               x_v       := (others => '0');
-            end if;
-            if i_hblank = '0' and i_vblank = '0' then
-               buf_r(to_integer(line_v & x_v)) <= i_r;
-               buf_g(to_integer(line_v & x_v)) <= i_g;
-               buf_b(to_integer(line_v & x_v)) <= i_b;
-               if x_v /= (x_v'range => '1') then
-                  x_v := x_v + 1;
-               end if;
-            end if;
-            wline <= line_v;
-            wx    <= x_v;
          end if;
       end if;
    end process;
@@ -381,7 +396,7 @@ begin
                rline <= (others => '0');
                rsub  <= 0;
             elsif from(rsub, SCALE_LAST, rate) then
-               rline <= rline + 1;
+               rline <= next_line(rline);
                rsub  <= 0;
             else
                rsub <= rsub + 1;
@@ -411,12 +426,9 @@ begin
                      (not from(v, VS_TO, rate) or
                       (equals(v, VS_TO, rate) and not from(h, RATE_H_SYNC_START, rate))) else '1';
 
-   raddr <= rline & rx;
-
    process (i_clk_hdmi)
    begin
       if rising_edge(i_clk_hdmi) then
-         rdata <= buf_r(to_integer(raddr)) & buf_g(to_integer(raddr)) & buf_b(to_integer(raddr));
          de_1  <= de_0;
          pic_1 <= pic_0;
          hs_1  <= hs_0;
@@ -424,7 +436,126 @@ begin
       end if;
    end process;
 
-   rgb_1 <= rdata when pic_1 = '1' else (others => '0');
+   rgb_1 <= widen(rdata(3 * C_BITS - 1 downto 2 * C_BITS)) &
+            widen(rdata(2 * C_BITS - 1 downto C_BITS)) &
+            widen(rdata(C_BITS - 1 downto 0)) when pic_1 = '1' else (others => '0');
+
+   ------------------------------------------------------------------
+   -- the buffer
+   ------------------------------------------------------------------
+
+   -- four lines: one memory per colour. With 512-pixel lines, 2048 x 8, each
+   -- fits one 18 Kbit block RAM.
+   gen_four : if HDMI_BUF_LINES = 4 generate
+      type   buffer_t is array (0 to 2 ** (LINE_BITS + X_BITS) - 1) of colour_t;
+      signal buf_r : buffer_t := (others => (others => '0'));
+      signal buf_g : buffer_t := (others => (others => '0'));
+      signal buf_b : buffer_t := (others => (others => '0'));
+      signal q     : std_logic_vector(3 * C_BITS - 1 downto 0) := (others => '0');
+      signal waddr : unsigned(LINE_BITS + X_BITS - 1 downto 0);
+      signal raddr : unsigned(LINE_BITS + X_BITS - 1 downto 0);
+   begin
+      waddr <= wline_now & wx_now;
+      raddr <= rline & rx;
+
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            if wr = '1' then
+               buf_r(to_integer(waddr)) <= i_r(7 downto 8 - C_BITS);
+               buf_g(to_integer(waddr)) <= i_g(7 downto 8 - C_BITS);
+               buf_b(to_integer(waddr)) <= i_b(7 downto 8 - C_BITS);
+            end if;
+         end if;
+      end process;
+
+      process (i_clk_hdmi)
+      begin
+         if rising_edge(i_clk_hdmi) then
+            q <= buf_r(to_integer(raddr)) & buf_g(to_integer(raddr)) & buf_b(to_integer(raddr));
+         end if;
+      end process;
+
+      rdata <= q;
+   end generate;
+
+   -- more lines: they follow each other with no gap, in banks of 2048 pixels.
+   -- A bank takes one 18 Kbit block RAM for every 9 bits of a pixel.
+   gen_deep : if HDMI_BUF_LINES /= 4 generate
+      constant BANKS     : positive := (HDMI_BUF_LINES * HDMI_SRC_WIDTH + 2047) / 2048;
+      constant ADDR_BITS : positive := LINE_BITS + X_BITS;
+      subtype addr_t  is unsigned(ADDR_BITS - 1 downto 0);
+      subtype pixel_t is std_logic_vector(3 * C_BITS - 1 downto 0);
+      type    base_t  is array (0 to 2 ** LINE_BITS - 1) of addr_t;
+      type    out_t   is array (0 to BANKS - 1) of pixel_t;
+
+      -- the first address of each line
+      function bases return base_t is
+         variable t : base_t := (others => (others => '0'));
+      begin
+         for i in 0 to HDMI_BUF_LINES - 1 loop
+            t(i) := to_unsigned(i * HDMI_SRC_WIDTH, ADDR_BITS);
+         end loop;
+         return t;
+      end function;
+
+      constant BASE  : base_t := bases;
+      signal waddr   : addr_t := (others => '0');
+      signal wdata   : pixel_t := (others => '0');
+      signal we      : std_logic := '0';
+      signal raddr   : addr_t;
+      signal rbank   : natural range 0 to BANKS - 1 := 0;
+      signal q       : out_t;
+   begin
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            we    <= wr;
+            waddr <= BASE(to_integer(wline_now)) + wx_now;
+            wdata <= i_r(7 downto 8 - C_BITS) & i_g(7 downto 8 - C_BITS) & i_b(7 downto 8 - C_BITS);
+         end if;
+      end process;
+
+      raddr <= BASE(to_integer(rline)) + rx;
+
+      process (i_clk_hdmi)
+      begin
+         if rising_edge(i_clk_hdmi) then
+            rbank <= 0;
+            for i in 1 to BANKS - 1 loop
+               if raddr(ADDR_BITS - 1 downto 11) = i then
+                  rbank <= i;
+               end if;
+            end loop;
+         end if;
+      end process;
+
+      gen_bank : for i in 0 to BANKS - 1 generate
+         type   bank_t is array (0 to 2047) of pixel_t;
+         signal mem : bank_t := (others => (others => '0'));
+         signal d   : pixel_t := (others => '0');
+      begin
+         process (i_clk)
+         begin
+            if rising_edge(i_clk) then
+               if we = '1' and waddr(ADDR_BITS - 1 downto 11) = i then
+                  mem(to_integer(waddr(10 downto 0))) <= wdata;
+               end if;
+            end if;
+         end process;
+
+         process (i_clk_hdmi)
+         begin
+            if rising_edge(i_clk_hdmi) then
+               d <= mem(to_integer(raddr(10 downto 0)));
+            end if;
+         end process;
+
+         q(i) <= d;
+      end generate;
+
+      rdata <= q(rbank);
+   end generate;
 
    o_rate  <= rate;
    o_h     <= h;

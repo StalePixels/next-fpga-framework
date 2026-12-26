@@ -187,9 +187,12 @@ SRAM_BYTES_MAX = 4 * 1024 * 1024
 # HDMI has the same limit (HDMI 1.4 section 6.4).
 TMDS_MIN_HZ = 25_000_000
 
-# HDMI line buffer: lines held, and the line widths it can have, in pixels.
-# A core gets the smallest that holds its visible line.
+# HDMI line buffer: the lines it holds unless [video] buffer_lines says otherwise,
+# the most it can hold, and the line widths it can have, in pixels. A core gets
+# the smallest width that holds its visible line. A buffer with another number of
+# lines has lines of exactly the visible width, in banks of 2048 pixels.
 HDMI_BUFFER_LINES = 4
+HDMI_BUFFER_LINES_MAX = 64
 HDMI_BUFFER_WIDTHS = (512, 1024)
 
 # SRAM port times, in ns, from the clock edge that changes the pins. The
@@ -314,6 +317,16 @@ def read_core(core_dir, overlays):
             video[key] = ini_number(path, ini, "video", key, int)
         if video["h_visible"] > video["h_total"] or video["v_visible"] > video["v_total"]:
             raise ToolError(f"{path}: [video] visible size is larger than the total")
+        modes = ("auto", "480p", "576p")
+        video["hdmi_mode"] = ini_choice(path, ini, "video", "hdmi_mode", "auto", modes)
+        for key, default, low, high in (
+                ("buffer_lines", HDMI_BUFFER_LINES, HDMI_BUFFER_LINES, HDMI_BUFFER_LINES_MAX),
+                ("colour_bits", 8, 3, 8)):
+            video[key] = default
+            if key in ini["video"]:
+                video[key] = ini_number(path, ini, "video", key, int)
+            if not low <= video[key] <= high:
+                raise ToolError(f"{path}: [video] {key} must be {low} to {high}")
     video["v2"] = None
     if "video2" in ini:
         if video["timing"] != "adapted":
@@ -323,6 +336,7 @@ def read_core(core_dir, overlays):
         v2 = dict(h_total=video["h_total"], v_total=ini_number(path, ini, "video2", "v_total", int))
         if "h_total" in ini["video2"]:
             v2["h_total"] = ini_number(path, ini, "video2", "h_total", int)
+        v2["hdmi_mode"] = ini_choice(path, ini, "video2", "hdmi_mode", "auto", modes)
         if video["h_visible"] > v2["h_total"] or video["v_visible"] > v2["v_total"]:
             raise ToolError(f"{path}: [video2] the visible size in [video] is larger than "
                             f"the total")
@@ -791,7 +805,9 @@ def plan_timing(video, ce_period, clock=None):
     the whole number of pixels that fits, and `extra` lines have one more, so
     that the HDMI frame is less than a pixel shorter than the core's."""
     frame_hz = video["pixel_rate"] / (video["h_total"] * video["v_total"])
-    mode = "480p" if frame_hz >= HDMI_60HZ_CLASS_HZ else "576p"
+    mode = video["hdmi_mode"]
+    if mode == "auto":
+        mode = "480p" if frame_hz >= HDMI_60HZ_CLASS_HZ else "576p"
     h, v = HDMI_MODES[mode]["h"], HDMI_MODES[mode]["v"]
     h_total, v_total = sum(h), sum(v)
     extra = 0
@@ -811,7 +827,7 @@ def plan_timing(video, ce_period, clock=None):
                 target_hz=h_total * v_total * frame_hz, width=width, lines=lines)
     if not video["hdmi"]:
         # no HDMI in this build: nothing uses these
-        plan.update(x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0,
+        plan.update(buffer_lines=HDMI_BUFFER_LINES, colour_bits=8, x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0,
                     wait_line=v_total - 2, frame_line=0)
         return plan
     if width > HDMI_BUFFER_WIDTHS[-1]:
@@ -829,7 +845,7 @@ def plan_timing(video, ce_period, clock=None):
     # sends `delta` more lines of back porch before its first active line.
     # Core line k is complete at (k + 1) core lines; HDMI shows it from line
     # delta + offset + scale * k, at least half an HDMI line later.
-    # Core line k + BUFFER_LINES reuses the buffer line of core line k; HDMI
+    # Core line k + buffer_lines reuses the buffer line of core line k; HDMI
     # must have finished showing line k by then. A picture that starts well
     # down the HDMI frame would be shown too late for that, so its flag comes
     # `lead` lines early, at the start of a horizontal blanking.
@@ -848,19 +864,21 @@ def plan_timing(video, ce_period, clock=None):
                          for k in range(lines)):
             delta += 1
         if delta <= v[3] - 1 and all(
-                first + (k + HDMI_BUFFER_LINES) * core_line >=
+                first + (k + video["buffer_lines"]) * core_line >=
                 delta + offset + scale * k + scale + 0.5 +
                 late(delta + offset + scale * k + scale, delta) for k in range(lines)):
             break
     else:
-        raise ToolError(f"{mode}: the {HDMI_BUFFER_LINES}-line HDMI buffer cannot hold "
+        raise ToolError(f"{mode}: the {video['buffer_lines']}-line HDMI buffer cannot hold "
                         f"this video timing: HDMI would show a core line before it is "
-                        f"complete, or after it is overwritten")
+                        f"complete, or after it is overwritten. See [video] buffer_lines and "
+                        f"hdmi_mode")
     # HDMI pixel x shows source pixel x * width / 720. Below 720 that is
     # x_step / x_wrap; above, one more whole pixel a step (x_skip).
     skip = 1 if width > h[0] else 0
     step = math.gcd(width, h[0])
-    plan.update(x_bits=buffer.bit_length() - 1, x_step=(width - skip * h[0]) // step,
+    plan.update(buffer_lines=video["buffer_lines"], colour_bits=video["colour_bits"],
+                x_bits=buffer.bit_length() - 1, x_step=(width - skip * h[0]) // step,
                 x_wrap=h[0] // step, x_skip=skip, scale=scale, offset=offset,
                 wait_line=v_total - 1 - delta,
                 frame_line=video["v_total"] - lead if lead else 0)
@@ -1638,7 +1656,7 @@ def vhdl_video_pkg(vp, src):
         # shell_vga and the HDMI line buffers are not in the build, but the
         # synthesis tools read their files
         vp = dict(dict(h=HDMI_MODES["480p"]["h"], v=HDMI_MODES["480p"]["v"]), **vp)
-        vp.update(width=1, lines=1, x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0,
+        vp.update(width=1, lines=1, buffer_lines=HDMI_BUFFER_LINES, colour_bits=8, x_bits=9, x_step=1, x_wrap=1, x_skip=0, scale=1, offset=0,
                   wait_line=1, frame_line=0, vic=vp["vic"] or 1, extra=0, h_total=sum(vp["h"]))
     if vp["stored"]:
         title = """\
@@ -1695,6 +1713,11 @@ package shell_video_pkg is
    constant HDMI_SRC_WIDTH    : natural := {vp['width']};
    -- address bits for one line of the HDMI line buffer
    constant HDMI_X_BITS       : positive := {vp['x_bits']};
+   -- the lines the buffer holds, address bits to number them, and the bits it
+   -- keeps of each colour
+   constant HDMI_BUF_LINES    : positive := {vp['buffer_lines']};
+   constant HDMI_LINE_BITS    : positive := {(vp['buffer_lines'] - 1).bit_length()};
+   constant HDMI_COLOUR_BITS  : positive := {vp['colour_bits']};
    -- HDMI pixel x shows source pixel x * HDMI_SRC_WIDTH / HDMI_H_ACTIVE: that
    -- ratio is HDMI_X_SKIP + HDMI_X_STEP / HDMI_X_WRAP
    constant HDMI_X_SKIP       : natural := {vp['x_skip']};

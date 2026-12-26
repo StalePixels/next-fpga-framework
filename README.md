@@ -268,6 +268,9 @@ The SRAM page in a `resource=`, `userfile=` or `config=` line is 0 to 15, and a 
 | `pixel_rate` | MHz | none, required | The rate of `ce_pix`. The first clock is a whole multiple of it, 2 or more. With `direct` it can also be equal to it, and is 25 or more in a build with HDMI. |
 | `h_total`, `v_total` | pixels, lines | none, required with `adapted` | The whole line and the whole frame, blanking included |
 | `h_visible`, `v_visible` | pixels, lines | none, required with `adapted` | The visible part. At least 256 × 192, the size of the HUD. With HDMI, at most 1024 pixels, and at most 480 lines for a core of 55 Hz or more or 576 for a slower one. |
+| `hdmi_mode` | `auto`, `480p`, `576p` | `auto` | With `adapted`: the HDMI mode. `[video2]` takes this key too. `auto` is 480p for 55 Hz or more and 576p below that. |
+| `buffer_lines` | 4 to 64 | 4 | With `adapted`: the core lines that the HDMI line buffer holds (Adapted on HDMI). |
+| `colour_bits` | 3 to 8 | 8 | With `adapted`: the bits of each colour that the HDMI line buffer keeps. |
 | `vga` | `yes`, `no` | `yes` | VGA in the build |
 | `hdmi` | `yes`, `no` | `yes` | The HDMI connector in the build, with HDMI or, for `direct`, DVI. At least one of the two is `yes`. |
 | `index` | `yes`, `no` | `no` | The core gives the colour number of each pixel on `pix_index` (Stored). Only `stored` uses it, and needs it. |
@@ -576,7 +579,10 @@ A slower core gets the scan doubler, which follows the Next's `scandoubler` sett
 
 HDMI carries full 24-bit colour. It is in HDMI coding: each active line starts with a video preamble and guard band. With HDMI audio on, each line has a data island in its horizontal blanking. With HDMI audio off, each line has a shorter one, and the audio in it is silence. The output has the CEA-861 structure: 720 × 480 active in 858 × 525 total for cores of 55 Hz or more, and 720 × 576 in 864 × 625 for slower ones. Both modes have negative syncs.
 
-- The core's visible pixels go into a four-line buffer in block RAM. A line of the buffer is 512 pixels, or 1024 for a core with a visible width above 512.
+- The core's visible pixels go into a line buffer in block RAM. It holds four lines of 512 pixels, or of 1024 for a core with a visible width above 512.
+- **A core with a timing that four lines cannot hold** sets `[video] buffer_lines`. The tool refuses a number that is too small. An arcade board of 512 × 284 at 8 MHz, 55 Hz, with 256 visible lines, needs `hdmi_mode = 576p` and 26 lines: each of its lines lasts 2.2 HDMI lines and shows on two.
+- With a `buffer_lines` other than 4, a line of the buffer has exactly `h_visible` pixels. The buffer comes in banks of 2048 pixels, and each bank takes one 18 Kbit block RAM for every 9 bits of a pixel. 26 lines of 384 pixels take 10 with `colour_bits = 5`, and 15 with 8.
+- `colour_bits` drops the low bits of each colour on HDMI, and fills them again from the top ones, so black and full white stay. Set it to what the core's palette has. VGA does not change.
 - Each core line shows on a whole number of HDMI lines, centred vertically.
 - Across the 720 active pixels, each HDMI pixel shows the nearest core pixel to its left, so the picture fills the width. A core line of more than 720 pixels loses some of them.
 - The HDMI frame waits in its back porch for each core frame. Its pixel clock runs a few parts per million fast, so the wait adds a few pixels to one blanking line, and each HDMI frame lasts exactly one core frame. The refresh rate is the core's frame rate.
@@ -621,7 +627,7 @@ VGA and the scan doubler follow the core's timing by themselves, and the HUD sta
 The tool stops with an error for a second timing that does not work:
 
 - A line of the second timing needs 814 pixels or more of the HDMI clock, to have room for the picture, HSync, the data island and the video preamble. The error gives the number it would get.
-- The four-line buffer has to hold each of the two timings. With a picture of 240 lines, each shown on two HDMI lines, that means 261 to 264 lines for a frame in 480p and 311 to 314 for one in 576p.
+- The line buffer has to hold each of the two timings. With four lines and a picture of 240 lines, each shown on two HDMI lines, that means 261 to 264 lines for a frame in 480p and 311 to 314 for one in 576p.
 - With HDMI audio off, a long line leaves too little time for the packets of silence.
 - Both timings have lines below 30 kHz, or both above. One scan doubler setting serves both.
 
