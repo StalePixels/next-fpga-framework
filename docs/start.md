@@ -17,7 +17,8 @@ A core can ask for more in `core.ini`. Each part is in the bitstream, and has it
 - the board's SRAM ([SRAM](memory-sd.md#sram));
 - the SD card ([SD card](memory-sd.md#sd-card));
 - the PS/2 port that the keyboard does not use, for a mouse ([Mouse port](input.md#mouse-port));
-- a second refresh rate, which the core changes to while it runs ([Two refresh rates](video-audio.md#two-refresh-rates)).
+- a second refresh rate, which the core changes to while it runs ([Two refresh rates](video-audio.md#two-refresh-rates));
+- a memory that the shell keeps in a file on the SD card for each game, for high scores, settings and saved games ([Saved memory](saved-memory.md)).
 
 A core can also leave out VGA or HDMI ([Video](video-audio.md#video)), and have the matrix keyboard type the symbols printed on its keys on a PC ([PC symbols](input.md#pc-symbols)).
 
@@ -66,7 +67,7 @@ vivado -mode batch -source shell/boards/issue4/build.tcl -tclargs cores/kitchens
 vivado -mode batch -source shell/boards/issue5/build.tcl -tclargs cores/kitchensink
 ```
 
-To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio, `files.ini` for the file picker in place of the game list, `two-rates.ini` for two refresh rates. The build scripts then build that variant into the same places. An overlay can also give a core another kind of output ([More than one kind in a release](video-audio.md#more-than-one-kind-in-a-release)).
+To build a Kitchen Sink variant, name its overlay when preparing: `python3 tools/shelltool.py prepare cores/kitchensink converter.ini` for the sample rate converter, `no-hdmi-audio.ini` for HDMI without audio, `files.ini` for the file picker in place of the game list, `two-rates.ini` for two refresh rates, `save.ini` for a saved memory. The build scripts then build that variant into the same places. An overlay can also give a core another kind of output ([More than one kind in a release](video-audio.md#more-than-one-kind-in-a-release)).
 
 When timing is not met, or a clock is over a limit of the part, the script says so and ends with an error. The bitstream and the reports are there all the same. When there is no bitstream, that is an error too.
 
@@ -106,6 +107,8 @@ Three files in `cores/kitchensink/rtl/` are examples to copy, one for each part.
 | `sram_test.vhd` | `[sram] clock = sys` | make requests on the SRAM port with no gap, match each answer to its request, and use the byte enables |
 | `mouse_pointer.vhd` | `[input] mouse = yes` | start a PS/2 mouse, also one that is plugged in later, and read its packets |
 | `typed_text.vhd` | `[input] symbols = yes`, with the `event` view | turn key events into characters and key names |
+
+`save_memory.vhd` is another, for `[core] save`: a memory of 2 KB that the shell keeps in a file. It is in the build with `save.ini` only, which has `saving.vhd` as its `core_top`, in place of `core_top.vhd`. The panel then has a line `SAVED` with the number of times that fire on the left pad, or Space, went down. The line goes off while the shell reads the memory. The count is in the memory's first and last byte, so it goes on from there after the power was off. Each game file has its own.
 
 `two_rates.vhd` is one more, for `[video2]`. It is the `core_top` of the build with `two-rates.ini`, in place of `core_top.vhd`. The frame has 262 lines or 312, for 59.64 or 50.08 Hz. The menu's Speed picks one, and until then the Next's `50_60hz` setting does.
 

@@ -66,6 +66,12 @@ The core does not wait for the SD card: `reset` goes low as soon as the clocks r
 A core that asks for a part has the part's ports too. A core that does not ask for it leaves them out:
 
 ```vhdl
+      -- [core] save, on clk(0)
+      ioctl_upload     : in  std_logic;
+      ioctl_rd         : in  std_logic;
+      ioctl_din        : out std_logic_vector(7 downto 0);
+      ioctl_upload_req : out std_logic;
+
       -- [video] index = yes, on clk(0), with R, G and B
       pix_index  : out std_logic_vector(7 downto 0);
 
@@ -97,7 +103,7 @@ A core that asks for a part has the part's ports too. A core that does not ask f
       ps2_b_dat_low : out std_logic
 ```
 
-`pix_index` is like `R`, `G` and `B` ([Stored](video-audio.md#stored)), and [Two refresh rates](video-audio.md#two-refresh-rates) has `video_2` and `rate_choice`. The ports of the other parts have their own clock and their own reset behaviour:
+[Saved memory](saved-memory.md) has `ioctl_upload` to `ioctl_upload_req`. `pix_index` is like `R`, `G` and `B` ([Stored](video-audio.md#stored)), and [Two refresh rates](video-audio.md#two-refresh-rates) has `video_2` and `rate_choice`. The ports of the other parts have their own clock and their own reset behaviour:
 
 | Ports | Clock | On a core reset |
 |---|---|---|

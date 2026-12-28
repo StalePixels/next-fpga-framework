@@ -48,6 +48,7 @@ An option is read only from the section and key below. The tool ignores a key it
 | `games` | `yes`, `no` | `no` | The game list in the HUD menu |
 | `files` | one file name extension, 1 to 3 letters or digits, no dot, any case | no picker | The file picker in the HUD menu, for files with that extension ([File picker](hud-files.md#file-picker)). Excludes `games` and `[sd] core`. |
 | `game` | a short file name, such as `PACMAN.NCR`: 1 to 8 letters, digits, `_`, `~` or `-`, a dot and 1 to 3 more | not written | The file that loads at start ([The file that loads at start](hud-files.md#the-file-that-loads-at-start)). Goes to `core.cfg` as `game=`. Needs `games = yes` or `files`. |
+| `save` | 1 to 32768 | no saved memory | The bytes of the core's memory that the shell keeps in a file for each game ([Saved memory](saved-memory.md)). Needs `games = yes` or `files`. |
 | `maker`, `year`, `copyright`, `licence`, `author` | one line of text | not written | Information keys for `core.cfg` |
 | `firmware` | one entry a line | none | Lines for `core.cfg`, copied in order after the information keys |
 
@@ -158,6 +159,7 @@ These cannot go together, and the tool stops with an error:
 - `[core] games = yes` and `[sd] core = yes`
 - `[core] files` and `[core] games = yes`
 - `[core] files` and `[sd] core = yes`
+- `[core] save` with neither `games = yes` nor `files`
 - `[input] symbols = yes` and the `matrix` view, or `symbols = yes` with no `event` view
 
 ## The preprocessing tool
@@ -168,7 +170,7 @@ These cannot go together, and the tool stops with an error:
 - `shell_video_pkg.vhd`: the HDMI mode, the scaling and the frame lock for the core's video timing, or for both of them. A build with `timing = direct` uses none of it, and one with `stored` only the HDMI mode.
 - `shell_audio_pkg.vhd`: whether HDMI audio and the sample rate converter are in, and the rate the shell takes the core's samples at.
 - `shell_input_pkg.vhd`: the keyboard views, PC symbols, the NMI setting and the mouse port.
-- `shell_parts_pkg.vhd`: the kind of video output, how many timings the core has, and whether VGA, HDMI, the SRAM port and the SD card for the core are in the build.
+- `shell_parts_pkg.vhd`: the kind of video output, how many timings the core has, and whether VGA, HDMI, the SRAM port, the SD card for the core and the saved memory are in the build.
 - `shell_store_pkg.vhd`: where the frames are in the SRAM, for `timing = stored`.
 - `shell_hud_pkg.vhd`: where the HUD sits in the core's picture, for `timing = adapted`, and the core's folder name.
 - `issue2/shell_clocks.vhd`, `issue4/shell_clocks.vhd`, `issue5/shell_clocks.vhd`: one clock module per board, described below, and the board's constant HDMI packets (`shell_packets_pkg`).
@@ -176,7 +178,7 @@ These cannot go together, and the tool stops with an error:
 - `issue2/constraints.txt` and the same for `issue4` and `issue5`: the core's constraint files for that board.
 - `shell_core.vhd`: the `shell_core` entity, which the shell instantiates. It connects the shell to the ports this core's `core_top` has.
 - `sources.txt` and `data.txt`: the core's HDL files and memory files, for the build scripts.
-- `build.txt`: the parts in the build, the file picker among them, and the `[build]` settings, for the build scripts.
+- `build.txt`: the parts in the build, the file picker and the saved memory among them, and the `[build]` settings, for the build scripts.
 - `clocks.txt`: the PLL settings and the rate of every clock per board, the HDMI pixel clock with its refresh rate, the HDMI audio N and CTS, and the SRAM port's access times.
 
 It also writes into `<core-dir>/build/out/`:

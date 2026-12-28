@@ -51,6 +51,7 @@ An `xc6slx16` has 9,112 LUTs, 32 block RAMs of 18 Kbit, 2 PLLs and 4 DCMs. What 
 | `[video] timing = direct` in place of `adapted`, 640 pixels wide, no HDMI audio | 390 fewer | 110 fewer | 7 fewer | 1 PLL, 1 DCM and 1 clock buffer fewer |
 | `[sram]`, with a small user in the core | 100 | 70 | 0 | |
 | `[sd] core`, with a small user in the core | 80 | 70 | 0 | |
+| `[core] save`, with no memory in the core | 10 | 30 | 0 | |
 | `[input] mouse`, with a small user in the core | 80 | 20 | 0 | |
 | `[input] symbols` | none | none | 0 | |
 
@@ -100,11 +101,14 @@ shell/
     shell_hud_live.vhd    the same, in the middle of whatever picture the core sends
     shell_hud_font_pkg.vhd  the HUD's tiles (firmware/build.py writes it)
     shell_ioctl.vhd       the core side of the download port
+    shell_upload.vhd      the same port the other way, for a memory that is saved
     shell_sram.vhd        the core's SRAM port
     shell_sd.vhd          the SD card's handover to the core
     shell_mcu_program_pkg.vhd  the microcontroller program (firmware/build.py writes it)
     shell_mcu_program_files_pkg.vhd  the same package, with the program that has the
                           file picker
+    shell_mcu_program_save_pkg.vhd, shell_mcu_program_files_save_pkg.vhd
+                          the two programs again, which also save a memory of the core
   third_party/          repos of others, as git submodules (Third-party files)
     serv/                 SERV, from a fork that adds ise/
     zxnext/               the ZX Spectrum Next core, for its HDMI serialisers
@@ -112,8 +116,8 @@ shell/
     issue2/             board top, pin file (.ucf) and ISE build scripts
     issue4/             board top, pin file (.xdc) and Vivado build script
     issue5/             board top, pin file (.xdc) and Vivado build script
-    issueN/parts/       pin timing for the SRAM port and the SD card, used only
-                        in a build that has them
+    issueN/parts/       timing for the SRAM port, the SD card and the saved
+                        memory, used only in a build that has them
     shell_reboot_s6.vhd   reboot from flash slot 0 on the Spartan-6 (Issue 2)
     shell_reboot_a7.vhd   the same on the Artix-7 (Issue 4 and 5)
     shell_files.tcl     the file list the build scripts share
@@ -123,7 +127,7 @@ tools/
   serv_ise.py           writes ise/ in a checkout of the SERV fork
   regress.py            the regression build: all three boards and a table of results
   release.py            writes the release archive
-firmware/               the microcontroller program in C, its font, and its build script
+firmware/               the microcontroller programs in C, its font, and its build script
 docs/                   these docs, one file for each topic
 cores/
   kitchensink/
@@ -132,6 +136,7 @@ cores/
     no-hdmi-audio.ini   overlay: HDMI audio off
     files.ini           overlay: the file picker in place of the game list
     two-rates.ini       overlay: two refresh rates, 60 and 50 Hz
+    save.ini            overlay: a memory that the shell keeps in a file
     rtl/                the core's HDL, with an 8 x 8 font (public domain)
     tests/make_tests.py test game files for the game list
 ```

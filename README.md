@@ -39,6 +39,7 @@ Copy what is in `cores/kitchensink/build/out/` to `/machines/kitchen/` on the SD
 - [Input](docs/input.md): pads, the keyboard and its views, PC symbols, and the mouse port.
 - [Memory and SD card](docs/memory-sd.md): the SRAM port, the SD card, and the Next's machine settings.
 - [HUD and files](docs/hud-files.md): the menu over the picture, game files, DIP switches and the file picker.
+- [Saved memory](docs/saved-memory.md): high scores, settings and saved games that stay on the SD card.
 - [Limits and reference](docs/reference.md): hardware and tool limits, the files in the repo, build warnings, releases and licences.
 - [core.nxi](docs/core-nxi.md): the picture for a core in the Next's core menu, byte by byte.
 
