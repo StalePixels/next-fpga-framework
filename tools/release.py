@@ -18,7 +18,7 @@ import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONTENTS = ["LICENSE", "README.md", "VERSION", ".gitignore", "shell", "firmware",
-            "tools", "cores/kitchensink"]
+            "tools", "docs", "cores/kitchensink"]
 SUBMODULES = {
     "shell/third_party/serv": ["LICENSE", "rtl", "ise"],
     "shell/third_party/zxnext": ["cores/zxnext/src/video/hdmi/xilinx"],

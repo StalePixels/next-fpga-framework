@@ -74,6 +74,8 @@ tools/
   regress.py            the regression build: all three boards and a table of results
   release.py            writes the release archive
 firmware/               the microcontroller program in C, its font, and its build script
+docs/
+  core-nxi.md           the format of core.nxi, the picture in the Next's core menu
 cores/
   kitchensink/
     core.ini            build description
@@ -127,7 +129,7 @@ A core can also leave out VGA or HDMI (Video), and have the matrix keyboard type
    `core_top` then has `sram_ready` to `sram_dout` from The core interface, and drives them on `clk(1)`, the second clock listed.
 5. Prepare and build as in Building a core, with the new folder in place of `cores/kitchensink`.
 
-The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg`, `shell.cfg` and `NOTICES.TXT`. Game files come from `shelltool.py ncr`.
+The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg`, `shell.cfg` and `NOTICES.TXT`. Game files come from `shelltool.py ncr`. To give the core a picture in the Next's core menu, add a [`core.nxi`](docs/core-nxi.md) to the folder.
 
 ## Building a core
 
@@ -1124,7 +1126,7 @@ HDMI audio costs the most, so leave it out first when a core does not fit. The n
 
 ## Release
 
-`python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller programs, the tools, and Kitchen Sink. The files that the shell uses from its submodules are in the archive too. The shell's version is in `VERSION`, and the HUD's About shows it.
+`python3 tools/release.py` writes `dist/next-fpga-framework-<VERSION>.tar.gz` from the last commit: the shell, the board build scripts (each makes its board's project), the microcontroller programs, the tools, the docs, and Kitchen Sink. The files that the shell uses from its submodules are in the archive too. The shell's version is in `VERSION`, and the HUD's About shows it.
 
 ## Third-party files
 

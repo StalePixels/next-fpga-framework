@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 256" width="960" height="768" font-family="system-ui, sans-serif" font-size="8">
+<title>The Select Core screen, 320 x 256, with the card and core.nxi in it</title>
+<rect width="320" height="256" fill="#000048"/>
+<rect x="32" y="60" width="258" height="82" fill="#24246D"/>
+<rect x="31.5" y="59.5" width="259" height="109" fill="none" stroke="#B6B6DA"/>
+<rect x="33" y="157" width="256" height="10" fill="#FFFFFF" fill-opacity=".22"/>
+<text x="161" y="164.7" fill="#fff" text-anchor="middle">Name: rows 97 to 106</text>
+<text x="161" y="104" fill="#fff" text-anchor="middle" font-size="10">core.nxi, 258 x 108</text>
+<text x="161" y="138" fill="#B6B6DA" text-anchor="middle">Wall: rows 0 to 81, index 5</text>
+<text x="161" y="152" fill="#B6B6DA" text-anchor="middle">Floor: rows 82 to 107, index 1</text>
+<text x="32" y="54" fill="#B6B6DA">32, 60</text>
+<text x="290" y="180" fill="#B6B6DA" text-anchor="end">289, 167</text>
+<text x="16" y="24" fill="#B6B6DA">Heading</text>
+<text x="161" y="205" fill="#B6B6DA" text-anchor="middle">Manufacturer, year, copyright, licence and author</text>
+<text x="16" y="240" fill="#B6B6DA">Keys</text>
+</svg>
