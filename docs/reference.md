@@ -125,6 +125,7 @@ shell/
 tools/
   shelltool.py          the preprocessing tool
   serv_ise.py           writes ise/ in a checkout of the SERV fork
+  card.py               makes core.nxi, the picture in the Next's core menu, from a PNG file
   regress.py            the regression build: all three boards and a table of results
   release.py            writes the release archive
 firmware/               the microcontroller programs in C, its font, and its build script

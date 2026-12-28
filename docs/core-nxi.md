@@ -72,6 +72,23 @@ No other colour can have `E3` as its first byte. That rules out two bright magen
 - The name and the text under the card come from `core.cfg`, which the framework writes from `[core]` in `core.ini`.
 - The plain card has a wall in index 5 and a floor in index 1. The pictures that come with the Next, for the Next itself and the QL, use the same two colours behind the machine. Their floors start at row 80 and row 81. Use the same background to match them.
 
+## Making one
+
+Draw the picture as a PNG file of 258 x 108 pixels, then run:
+
+```
+python3 tools/card.py card.png core.nxi preview.png
+```
+
+It makes `core.nxi` with the menu's colours and the transparent colour in place, and stops with an error when the picture does not fit the format. It needs Python 3.9 or later and nothing outside the standard library. `preview.png` is optional: it shows the card as the menu does, 3 times as large, with dotted lines at the first and the last row of the name.
+
+For a picture that goes with the others in the menu:
+
+- Show one large, clear subject. A TV across the room is the usual screen.
+- Start from the plain card: the wall in `#24246D` in rows 0 to 81, and the floor in `#000048` below it. Stand the subject on the floor or hang it in front of the wall, with a soft shadow, and leave some wall at each side.
+- Keep rows 95 to 107 plain and dark, for the name.
+- Draw with the levels that the Next has for each channel: 0, 36, 72, 109, 145, 182, 218 and 255. The tool takes the nearest one, which can put bands or stray dots in a smooth picture.
+
 ## When the firmware rejects a file
 
 The firmware checks the file before it draws anything. When a check fails, it shows the plain card, with no message. If your picture does not show, look for one of these:
