@@ -30,8 +30,9 @@ an overlay replaces the same key in core.ini), and writes into
     clocks.txt              the clock and HDMI settings chosen for each board
 
 and into <core-dir>/build/out/ shell.cfg, the shell's config file for the
-core's folder on the SD card, core.cfg, the Next firmware's file for it, and
-NOTICES.TXT, the licence notices that go with the bitstream.
+core's folder on the SD card, core.cfg, the Next firmware's file for it,
+NOTICES.TXT, the licence notices that go with the bitstream, and core.nxi, the
+core's picture in the Next's core menu, when [core] card names one.
 
 ncr reads a game description and writes the game file the shell's game list
 loads:
@@ -66,6 +67,8 @@ import re
 import struct
 import sys
 import zlib
+
+import card
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -451,6 +454,11 @@ def read_core(core_dir, overlays):
         if not (core["games"] or core["files"]):
             raise ToolError(f"{path}: [core] save = {core['save']} needs games = yes or files: "
                             f"the file that is saved has the name of the game's file")
+    core["card"] = None
+    if ini["core"].get("card", "").strip():
+        core["card"] = core_dir / ini["core"]["card"].strip()
+        if not core["card"].is_file():
+            raise ToolError(f"{path}: [core] card: {core['card']} not found")
     core["firmware"] = [line for line in ini["core"].get("firmware", "").splitlines() if line]
     for line in core["firmware"]:
         key, _, value = line.partition("=")
@@ -1986,6 +1994,13 @@ def prepare(core_dir, overlays):
     (out / "shell.cfg").write_bytes(shell_cfg(core, vplan))
     (out / "core.cfg").write_text(core_cfg(core))
     (out / "NOTICES.TXT").write_text(notices(core))
+    if core["card"]:
+        try:
+            (out / "core.nxi").write_bytes(card.make(card.read_png(core["card"])))
+        except card.CardError as error:
+            raise ToolError(f"[core] card: {error}")
+    else:
+        (out / "core.nxi").unlink(missing_ok=True)
     report = [f"video: the core's own timing, pixel clock {vplan['target_hz'] / 1e6:g} MHz, "
               + ("DVI" if vplan["hdmi"] else "no DVI")
               if vplan["direct"] else

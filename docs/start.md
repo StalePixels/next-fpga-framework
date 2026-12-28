@@ -41,7 +41,7 @@ A core can also leave out VGA or HDMI ([Video](video-audio.md#video)), and have 
    `core_top` then has `sram_ready` to `sram_dout` from [The core interface](core-interface.md#the-core-interface), and drives them on `clk(1)`, the second clock listed.
 5. Prepare and build as in [Building a core](#building-a-core), with the new folder in place of `cores/kitchensink`.
 
-The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg`, `shell.cfg` and `NOTICES.TXT`. Game files come from `shelltool.py ncr`. To give the core a picture in the Next's core menu, add a [`core.nxi`](core-nxi.md) to the folder.
+The core's `build/out/` then holds what goes in its SD card folder: the bitstreams, `core.cfg`, `shell.cfg` and `NOTICES.TXT`. Game files come from `shelltool.py ncr`. With `card` set in `[core]`, it also holds [`core.nxi`](core-nxi.md), the core's picture in the Next's core menu.
 
 ## Building a core
 

@@ -74,7 +74,16 @@ No other colour can have `E3` as its first byte. That rules out two bright magen
 
 ## Making one
 
-Draw the picture as a PNG file of 258 x 108 pixels, then run:
+Draw the picture as a PNG file of 258 x 108 pixels, and name it in `core.ini`:
+
+```
+[core]
+card = card.png
+```
+
+`shelltool.py prepare` then writes `core.nxi` into `build/out/`, with the bitstreams. The path is relative to the core's directory.
+
+To see the card while you draw it, or for a core without the framework, run:
 
 ```
 python3 tools/card.py card.png core.nxi preview.png

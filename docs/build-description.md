@@ -50,6 +50,7 @@ An option is read only from the section and key below. The tool ignores a key it
 | `game` | a short file name, such as `PACMAN.NCR`: 1 to 8 letters, digits, `_`, `~` or `-`, a dot and 1 to 3 more | not written | The file that loads at start ([The file that loads at start](hud-files.md#the-file-that-loads-at-start)). Goes to `core.cfg` as `game=`. Needs `games = yes` or `files`. |
 | `save` | 1 to 32768 | no saved memory | The bytes of the core's memory that the shell keeps in a file for each game ([Saved memory](saved-memory.md)). Needs `games = yes` or `files`. |
 | `maker`, `year`, `copyright`, `licence`, `author` | one line of text | not written | Information keys for `core.cfg` |
+| `card` | a PNG file, relative to the core's directory | no picture | The core's picture in the Next's core menu. The tool makes `core.nxi` from it ([core.nxi](core-nxi.md#making-one)). |
 | `firmware` | one entry a line | none | Lines for `core.cfg`, copied in order after the information keys |
 
 The name and version use the HUD's character set: printable ASCII except `^` and `` ` ``, plus `£` and `©`. `firmware` holds the Next firmware's loading lines, for example:
@@ -185,6 +186,7 @@ It also writes into `<core-dir>/build/out/`:
 
 - `shell.cfg`, the shell's config file for the core's folder on the SD card (see [HUD](hud-files.md#hud));
 - `NOTICES.TXT`, the licence notices that go with the bitstream (see [Licence](reference.md#licence));
+- `core.nxi`, the picture in the Next's core menu, when `[core] card` is set;
 - `core.cfg`, the Next firmware's file: `name=` and the information keys `maker=`, `year=`, `copyright=`, `licence=` and `author=` from `[core]`, each only when set, then `game=` when `[core] game` is set, then the lines of `[core] firmware`.
 
 Each clock module has a PLL on the 50 MHz board clock (`PLL_BASE` on the Spartan-6, `PLLE2_BASE` on the Artix-7). It makes the core's clocks and the shell's own clocks, and clocks with the same rate share one PLL output. A rate the PLL cannot make within 0.1% stops the tool with an error. So does a clock above the limit of the board's clock buffers ([Hardware and tool limits](reference.md#hardware-and-tool-limits)).
