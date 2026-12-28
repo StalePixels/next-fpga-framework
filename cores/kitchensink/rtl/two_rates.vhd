@@ -104,6 +104,8 @@ begin
       HBlank         => HBlank,
       VBlank         => video_blank,
       long_frame     => second,
+      saved_on       => '0',
+      saved          => (others => '0'),
       AUDIO_L        => AUDIO_L,
       AUDIO_R        => AUDIO_R,
       AUDIO_S        => AUDIO_S,

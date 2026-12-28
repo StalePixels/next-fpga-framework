@@ -75,6 +75,8 @@ begin
       HBlank         => HBlank,
       VBlank         => VBlank,
       long_frame     => '0',
+      saved_on       => '0',
+      saved          => (others => '0'),
       AUDIO_L        => AUDIO_L,
       AUDIO_R        => AUDIO_R,
       AUDIO_S        => AUDIO_S,

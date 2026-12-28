@@ -12,7 +12,8 @@
 --   typed_text.vhd     the keyboard's event view, with the printed symbols
 --
 -- core_top, the entity that the shell takes, is in core_top.vhd. The build with
--- two-rates.ini has two_rates.vhd in its place, which changes long_frame.
+-- two-rates.ini has two_rates.vhd in its place, which changes long_frame, and
+-- the one with save.ini has saving.vhd, which gives saved.
 --
 -- clk(0) runs at 24 MHz (see core.ini). ce_pix pulses every fourth clock,
 -- so pixels run at 6 MHz.
@@ -52,6 +53,7 @@
 --   line 4      left: KEY and the name of the last key pressed, when it has
 --               no character
 --   line 5      left: the text typed, with a cursor
+--   line 6      left: with saved_on, SAVED and the count in saved, in hex
 --   line 10     how many NMI presses have arrived (nmi_press), in hex;
 --               green while nmi_press is high. Then the shell's settings:
 --               SD card found (SD), FAT32 found (FAT), and the Next's
@@ -99,6 +101,8 @@ entity kitchensink is
       HBlank : out std_logic;
       VBlank : out std_logic;
       long_frame : in  std_logic;   -- changes in VBlank
+      saved_on   : in  std_logic;   -- the panel shows saved
+      saved      : in  std_logic_vector(15 downto 0);
 
       AUDIO_L : out std_logic_vector(15 downto 0);
       AUDIO_R : out std_logic_vector(15 downto 0);
@@ -200,6 +204,7 @@ architecture rtl of kitchensink is
    constant LOAD_TEXT  : string(1 to 25) := "LD I00 N0000 S0000 R0000 ";
    constant DIP_TEXT   : string(1 to 4) := "DIP ";
    constant KEY_TEXT   : string(1 to 4) := "KEY ";
+   constant SAVED_TEXT : string(1 to 6) := "SAVED ";
 
    constant LEFT_COLUMNS : natural := 28;   -- the panel left of the events
    subtype left_t is string(1 to LEFT_COLUMNS);
@@ -486,6 +491,12 @@ begin
                         end if;
                      when 5 =>
                         code := text_char;
+                     when 6 =>
+                        if saved_on = '1' and tc < 6 then
+                           code := character'pos(SAVED_TEXT(tc + 1));
+                        elsif saved_on = '1' and tc < 10 then
+                           code := hex(std_logic_vector(shift_right(unsigned(saved), (9 - tc) * 4)(3 downto 0)));
+                        end if;
                      when others => null;
                   end case;
                elsif tc >= 29 and tc < 37 then
