@@ -48,6 +48,8 @@
 --                  read its files (shell_sd)
 --   CORE_RATES     2 for a core with a second timing: video_2 says which one
 --                  the core sends, and rate_choice what the menu asks for
+--   SAVE_PORT      the microcontroller reads the core's memory over the
+--                  download port and keeps it in a file (shell_upload)
 --   MOUSE_TO_CORE  the PS/2 port that the keyboard does not use goes to the
 --                  core for a mouse
 -- The core sits in shell_core, which the tool writes: it has every port here
@@ -234,6 +236,18 @@ architecture rtl of shell_main is
    signal ioctl_dout     : std_logic_vector(7 downto 0);
    signal ioctl_wr       : std_logic;
    signal ioctl_wait     : std_logic;
+   signal ioctl_upload   : std_logic;
+   signal ioctl_rd       : std_logic;
+   signal ioctl_din      : std_logic_vector(7 downto 0);
+   signal ioctl_upload_req : std_logic;
+   signal port_on        : std_logic;                      -- a download or an upload
+   signal port_byte      : std_logic;                      -- and a byte of it
+   signal dl_up          : std_logic;                      -- on i_clk_shell
+   signal save_changed   : std_logic;                      -- on i_clk_shell
+   signal save_data      : std_logic_vector(7 downto 0);   -- on i_clk_shell
+   signal mcu_note       : std_logic;
+   signal hud_note       : std_logic;
+   signal hud_show       : std_logic;
 
 begin
 
@@ -259,7 +273,9 @@ begin
       o_reboot     => button_reboot
    );
 
-   o_reboot <= button_reboot or mcu_control(2);
+   -- the button waits for the end of an upload, so a reboot never cuts a write
+   -- of the core's memory. dl_up is 0 in a build without SAVE_PORT
+   o_reboot <= (button_reboot and not (dl_up and dl_on)) or mcu_control(2);
 
    -- one register in the shell clock domain, so the synchroniser below
    -- takes a register output and nothing else
@@ -309,6 +325,10 @@ begin
       ioctl_dout     => ioctl_dout,
       ioctl_wr       => ioctl_wr,
       ioctl_wait     => ioctl_wait,
+      ioctl_upload     => ioctl_upload,
+      ioctl_rd         => ioctl_rd,
+      ioctl_din        => ioctl_din,
+      ioctl_upload_req => ioctl_upload_req,
       sram_ready     => sram_ready,
       sram_req       => sram_req,
       sram_we        => sram_we,
@@ -337,13 +357,59 @@ begin
       i_data         => dl_data,
       i_req          => dl_req,
       o_ack          => dl_ack_core,
-      ioctl_download => ioctl_download,
+      ioctl_download => port_on,
       ioctl_index    => ioctl_index,
       ioctl_addr     => ioctl_addr,
       ioctl_dout     => ioctl_dout,
-      ioctl_wr       => ioctl_wr,
+      ioctl_wr       => port_byte,
       ioctl_wait     => ioctl_wait
    );
+
+   gen_save : if SAVE_PORT generate
+      signal save_async    : std_logic_vector(7 downto 0) := (others => '0');
+      signal changed       : std_logic;
+   begin
+      upload : entity work.shell_upload
+      port map (
+         i_clk            => i_clk_core(0),
+         i_up             => dl_up,
+         i_on             => port_on,
+         i_byte           => port_byte,
+         o_changed        => changed,
+         ioctl_download   => ioctl_download,
+         ioctl_wr         => ioctl_wr,
+         ioctl_upload     => ioctl_upload,
+         ioctl_rd         => ioctl_rd,
+         ioctl_upload_req => ioctl_upload_req
+      );
+
+      changed_sync : entity work.shell_sync
+      port map (i_clk => i_clk_shell, i_level => changed, o_level => save_changed);
+
+      note_sync : entity work.shell_sync
+      port map (i_clk => i_clk_core(0), i_level => mcu_note, o_level => hud_note);
+
+      -- the program reads the byte long after the core has put it there. The
+      -- boards' parts/save files take the timing check off the path
+      process (i_clk_shell)
+      begin
+         if rising_edge(i_clk_shell) then
+            save_async <= ioctl_din;
+         end if;
+      end process;
+      save_data <= save_async;
+   end generate;
+
+   -- downloads only: all of the upload's signals are 0
+   gen_no_save : if not SAVE_PORT generate
+      ioctl_download <= port_on;
+      ioctl_wr       <= port_byte;
+      ioctl_upload   <= dl_up;
+      ioctl_rd       <= dl_up;
+      save_changed   <= ioctl_upload_req;
+      save_data      <= ioctl_din;
+      hud_note       <= mcu_note;
+   end generate;
 
    dl_ack_sync : entity work.shell_sync
    port map (i_clk => i_clk_shell, i_level => dl_ack_core, o_level => dl_ack);
@@ -379,7 +445,11 @@ begin
       o_dl_addr  => dl_addr,
       o_dl_data  => dl_data,
       o_dl_req   => dl_req,
-      i_dl_ack   => dl_ack
+      i_dl_ack   => dl_ack,
+      o_dl_up    => dl_up,
+      o_note     => mcu_note,
+      i_save_changed => save_changed,
+      i_save_data    => save_data
    );
 
    -- each bit is a level that changes once, after the settings are read
@@ -712,6 +782,8 @@ begin
       o_level => hud_open
    );
 
+   hud_show <= hud_open or hud_note;
+
    hud : entity work.shell_hud
    port map (
       i_clk      => i_clk_core(0),
@@ -721,7 +793,7 @@ begin
       i_b        => b,
       i_hblank   => hblank,
       i_vblank   => vblank,
-      i_show     => hud_open,
+      i_show     => hud_show,
       i_mcu_clk  => i_clk_shell,
       i_mcu_we   => hud_we,
       i_mcu_addr => hud_addr,
@@ -987,7 +1059,7 @@ begin
       process (i_clk_shell)
       begin
          if rising_edge(i_clk_shell) then
-            menu_req <= mcu_control(0);
+            menu_req <= mcu_control(0) or mcu_note;
          end if;
       end process;
 

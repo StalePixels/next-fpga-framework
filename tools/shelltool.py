@@ -112,6 +112,8 @@ CFG_CORE_VERSION = 2   # the core's version, tile codes
 CFG_GAMES = 3          # the HUD has the game list; no data
 CFG_FILES = 4          # the HUD has the file picker; the extension, as in a FAT short name
 CFG_RATES = 5          # the core has two timings; their rates in Hz, a byte each
+CFG_SAVE = 6           # the size of the core's memory that is saved, 2 bytes, low byte first
+SAVE_BYTES_MAX = 32768
 
 # core.cfg: the information keys the Next firmware's core screen shows, from
 # [core] keys of the same names. The lines of [core] firmware follow them.
@@ -441,6 +443,14 @@ def read_core(core_dir, overlays):
         if not (core["games"] or core["files"]):
             raise ToolError(f"{path}: [core] game = {core['game']} needs games = yes or files: "
                             f"a core with no game list and no file picker loads no file")
+    core["save"] = 0
+    if "save" in ini["core"]:
+        core["save"] = ini_number(path, ini, "core", "save", int)
+        if core["save"] > SAVE_BYTES_MAX:
+            raise ToolError(f"{path}: [core] save must be 1 to {SAVE_BYTES_MAX} bytes")
+        if not (core["games"] or core["files"]):
+            raise ToolError(f"{path}: [core] save = {core['save']} needs games = yes or files: "
+                            f"the file that is saved has the name of the game's file")
     core["firmware"] = [line for line in ini["core"].get("firmware", "").splitlines() if line]
     for line in core["firmware"]:
         key, _, value = line.partition("=")
@@ -579,6 +589,8 @@ def shell_cfg(core, vp):
         data += bytes([CFG_FILES, 3]) + core["files"].ljust(3).encode("ascii")
     if vp.get("second"):
         data += bytes([CFG_RATES, 2, round(vp["frame_hz"]), round(vp["second"]["frame_hz"])])
+    if core["save"]:
+        data += bytes([CFG_SAVE, 2]) + struct.pack("<H", core["save"])
     data += bytes([0])
     return bytes(data)
 
@@ -1767,7 +1779,7 @@ def scan_doubler(vp, video):
             and video["pixel_rate"] / video["h_total"] < VGA_LINE_HZ)
 
 
-def vhdl_parts_pkg(vp, video, parts, src):
+def vhdl_parts_pkg(vp, video, core, parts, src):
     flag = lambda b: "true" if b else "false"
     return f"""{HEADER.format(src=src)}
 package shell_parts_pkg is
@@ -1787,6 +1799,8 @@ package shell_parts_pkg is
    constant SRAM_CLOCK : natural := {parts["sram"] or 0};
    -- the core gets the SD card when the microcontroller has read its files
    constant SD_TO_CORE : boolean := {flag(parts["sd"])};
+   -- the shell keeps a memory of the core in a file on the SD card
+   constant SAVE_PORT  : boolean := {flag(core["save"])};
    -- the core's timings: 2 with [video2], which the core changes between
    constant CORE_RATES : natural := {2 if video["v2"] else 1};
 end package;
@@ -1867,6 +1881,12 @@ sd_sclk        out std_logic
 sd_mosi        out std_logic
 sd_miso        in  std_logic
 """
+SAVE_PORTS = """
+ioctl_upload   in  std_logic
+ioctl_rd       in  std_logic
+ioctl_din      out std_logic_vector(7 downto 0)
+ioctl_upload_req out std_logic
+"""
 MOUSE_PORTS = """
 ps2_b_clk_i    in  std_logic
 ps2_b_dat_i    in  std_logic
@@ -1880,17 +1900,18 @@ ps2_b_dat_low  out std_logic
 # without the mouse port the shell gives 1 on the inputs. Most follow one of
 # the part's inputs, so the synthesis tools have no unread input to report.
 IDLE_PORTS = dict(pix_index="(others => '0')", video_2="rate_choice(0) and rate_choice(1)",
+                  ioctl_din="(others => ioctl_rd)", ioctl_upload_req="ioctl_upload",
                   sram_req="sram_ready", sram_we="sram_done", sram_addr="(others => '0')",
                   sram_be='"00"', sram_din="sram_dout", sd_cs_n="'1'", sd_sclk="sd_grant",
                   sd_mosi="sd_miso", ps2_b_clk_low="not ps2_b_clk_i",
                   ps2_b_dat_low="not ps2_b_dat_i")
 
 
-def vhdl_core_wrapper(video, inputs, parts, src):
+def vhdl_core_wrapper(video, inputs, core, parts, src):
     """shell_core: every port the shell has for a core. It passes on the ones
     that core_top has."""
     ports, maps, rest = [], [], []
-    for text, on in ((CORE_PORTS, True), (INDEX_PORTS, video["index"]),
+    for text, on in ((CORE_PORTS, True), (SAVE_PORTS, core["save"]), (INDEX_PORTS, video["index"]),
                      (RATE_PORTS, video["v2"] is not None), (SRAM_PORTS, parts["sram"] is not None),
                      (SD_PORTS, parts["sd"]), (MOUSE_PORTS, inputs["mouse"])):
         for line in text.split("\n")[1:-1]:
@@ -1925,7 +1946,8 @@ def build_settings(vp, inputs, core, parts):
     on = [name for name, flag in (("vga", vp["vga"]), ("hdmi", vp["hdmi"]),
                                   ("direct", vp["direct"]), ("stored", vp["stored"]),
                                   ("sram", parts["sram"] is not None), ("sd", parts["sd"]),
-                                  ("mouse", inputs["mouse"]), ("files", core["files"])) if flag]
+                                  ("mouse", inputs["mouse"]), ("files", core["files"]),
+                                  ("save", core["save"])) if flag]
     lines = [f"part {name}" for name in on]
     lines += [f"dir {core['dir']}", f"order {parts['order']}", f"effort {parts['effort']}"]
     if parts["goal"] != "speed":
@@ -1952,8 +1974,8 @@ def prepare(core_dir, overlays):
     (gen / "shell_video_pkg.vhd").write_text(vhdl_video_pkg(vplan, src))
     (gen / "shell_audio_pkg.vhd").write_text(vhdl_audio_pkg(audio, src))
     (gen / "shell_input_pkg.vhd").write_text(vhdl_input_pkg(inputs, src))
-    (gen / "shell_parts_pkg.vhd").write_text(vhdl_parts_pkg(vplan, video, parts, src))
-    (gen / "shell_core.vhd").write_text(vhdl_core_wrapper(video, inputs, parts, src))
+    (gen / "shell_parts_pkg.vhd").write_text(vhdl_parts_pkg(vplan, video, core, parts, src))
+    (gen / "shell_core.vhd").write_text(vhdl_core_wrapper(video, inputs, core, parts, src))
     (gen / "shell_hud_pkg.vhd").write_text(vhdl_hud_pkg(video, core, src))
     (gen / "shell_store_pkg.vhd").write_text(vhdl_store_pkg(vplan, src))
     (gen / "sources.txt").write_text("".join(f + "\n" for f in files))

@@ -50,6 +50,7 @@ set shell_files [list \
    $shell_dir/common/shell_mcu_program_pkg.vhd \
    $shell_dir/common/shell_mcu.vhd \
    $shell_dir/common/shell_ioctl.vhd \
+   $shell_dir/common/shell_upload.vhd \
    $shell_dir/common/shell_sram.vhd \
    $shell_dir/common/shell_sd.vhd \
    $shell_dir/common/shell_fifo.vhd \
@@ -109,10 +110,15 @@ if {[has_part direct] || [has_part stored]} {
    regsub {shell_hud\.vhd} $shell_files {shell_hud_live.vhd} shell_files
 }
 
-# with [core] files, the microcontroller program that has the file picker. Both
-# files hold the package shell_mcu_program_pkg, so a build has one of them.
-if {[has_part files]} {
-   regsub {shell_mcu_program_pkg\.vhd} $shell_files {shell_mcu_program_files_pkg.vhd} shell_files
+# The microcontroller program: with [core] files the one that has the file
+# picker, and with [core] save the one of the two that also saves the core's
+# memory. All the files hold the package shell_mcu_program_pkg, so a build has
+# one of them.
+if {[has_part files] || [has_part save]} {
+   set program shell_mcu_program
+   if {[has_part files]} { append program _files }
+   if {[has_part save]} { append program _save }
+   regsub {shell_mcu_program_pkg\.vhd} $shell_files ${program}_pkg.vhd shell_files
 }
 
 set gen_files [list $gen_dir/core_build_pkg.vhd $gen_dir/shell_video_pkg.vhd \

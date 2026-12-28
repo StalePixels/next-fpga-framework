@@ -1,0 +1,10 @@
+# StalePixels FPGA Framework: Issue 2, the saved memory's path to the microcontroller.
+# SPDX-License-Identifier: MPL-2.0
+#
+# Used only in a build with [core] save. The register save_async in shell_main
+# takes a byte of the core's memory from the core's clock. The microcontroller
+# reads it when it has been still for microseconds, so paths into it need no
+# timing.
+
+INST "*save_async*" TNM = "TNM_SAVE_ASYNC";
+TIMESPEC "TS_SAVE_ASYNC" = TO "TNM_SAVE_ASYNC" TIG;

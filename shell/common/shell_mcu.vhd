@@ -33,16 +33,23 @@
 --   0x80000010  menu input, read only: i_input
 --   0x80000014  control: bits 2..0 to o_control (the HUD), bit 3 to o_sd_give.
 --               Bit 3 stays 1 once written, and reads 0 in a build that
---               does not give the SD card to the core (SD_TO_CORE).
+--               does not give the SD card to the core (SD_TO_CORE). Bit 4, in
+--               a build with SAVE_PORT, shows the HUD without the menu's hold
+--               on the core's input (o_note).
 --   0x80000018  the core's folder name, characters 0 to 3 (CORE_DIR), read
 --               only
 --   0x8000001C  the core's folder name, characters 4 to 7, read only
 --   0x80000020  the board: 2, 4 or 5, read only
---   0x80000024  download: bit 0 ioctl_download, bits 15..8 ioctl_index
+--   0x80000024  download: bit 0 ioctl_download, bits 15..8 ioctl_index. In a
+--               build with SAVE_PORT, bit 1 turns the port round for an upload,
+--               and is set while bit 0 is 0
 --   0x80000028  download address: one less than the address of the next byte
 --   0x8000002C  download data: a write moves the address on by one and
 --               sends bits 7..0 to it; a read gives busy in bit 0, high
---               until the core side has taken the byte
+--               until the core side has taken the byte. In an upload a
+--               write moves the address on by one and asks the core for that
+--               byte, which a read gives in bits 15..8 once busy has gone.
+--               Bit 1 is i_save_changed
 --   0x80000030  SPI run: a write receives as many bytes as bits 9..0 say,
 --               with MOSI high; a read gives busy in bit 0, high until the
 --               last byte is there and the core side has taken it, and in
@@ -105,7 +112,14 @@ entity shell_mcu is
       o_dl_addr  : out std_logic_vector(26 downto 0);
       o_dl_data  : out std_logic_vector(7 downto 0);
       o_dl_req   : out std_logic;
-      i_dl_ack   : in  std_logic
+      i_dl_ack   : in  std_logic;
+
+      -- the core's memory that is saved, to shell_upload. All 0 in a build
+      -- without SAVE_PORT
+      o_dl_up    : out std_logic;   -- the port runs the other way, from the core
+      o_note     : out std_logic;   -- show the HUD, and leave the core its input
+      i_save_changed : in  std_logic;
+      i_save_data    : in  std_logic_vector(7 downto 0)
    );
 end entity;
 
@@ -507,7 +521,8 @@ begin
             when "1000" =>
                io_rdt(3 downto 0) <= std_logic_vector(to_unsigned(BOARD, 4));
             when "1011" =>
-               io_rdt(0) <= dl_busy;
+               io_rdt(15 downto 8) <= i_save_data;
+               io_rdt(1 downto 0)  <= i_save_changed & dl_busy;
             when "1100" =>
                io_rdt(1 downto 0) <= crc_zero & (spi_busy or dl_busy);
             when "1101" =>
@@ -642,6 +657,37 @@ begin
 
    gen_no_rate : if CORE_RATES /= 2 generate
       o_rate_choice <= "00";
+   end generate;
+
+   -- the upload of the core's memory
+
+   gen_save : if SAVE_PORT generate
+      signal up   : std_logic := '0';
+      signal note : std_logic := '0';
+   begin
+      process (i_clk)
+      begin
+         if rising_edge(i_clk) then
+            if i_reset = '1' then
+               up   <= '0';
+               note <= '0';
+            elsif io_we = '1' then
+               if dbus_adr(5 downto 2) = "1001" then
+                  up <= dbus_dat(1);
+               end if;
+               if dbus_adr(5 downto 2) = "0101" then
+                  note <= dbus_dat(4);
+               end if;
+            end if;
+         end if;
+      end process;
+      o_dl_up <= up;
+      o_note  <= note;
+   end generate;
+
+   gen_no_save : if not SAVE_PORT generate
+      o_dl_up <= '0';
+      o_note  <= '0';
    end generate;
 
    o_sd_cs_n  <= not spi_cs;
