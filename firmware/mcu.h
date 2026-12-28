@@ -22,9 +22,13 @@ void *memcpy(void *dst, const void *src, unsigned n);
 #define DIR_LO    REG(6)   /* the core's folder name, characters 0 to 3 */
 #define DIR_HI    REG(7)   /* characters 4 to 7 */
 #define BOARD     REG(8)   /* 2, 4 or 5 */
-#define DL_CTRL   REG(9)   /* bit 0 ioctl_download, bits 15..8 ioctl_index */
+#define DL_CTRL   REG(9)   /* bit 0 ioctl_download, bits 15..8 ioctl_index;
+                            * with DL_UP, bit 0 is ioctl_upload */
 #define DL_ADDR   REG(10)  /* one less than the address of the next download byte */
-#define DL_DATA   REG(11)  /* write: send a byte; read: bit 0 busy */
+#define DL_DATA   REG(11)  /* write: send a byte, or in an upload ask for the
+                            * next one; read: bit 0 busy, bit 1 the core's
+                            * memory has changed since the last upload started,
+                            * bits 15..8 the byte that was asked for */
 #define SPI_RUN   REG(12)  /* write: receive that many bytes, 1023 at most, into
                             * the CRC and, while ioctl_download is high, the
                             * download port; read: bit 0 busy, bit 1 CRC is 0.
@@ -54,6 +58,14 @@ void *memcpy(void *dst, const void *src, unsigned n);
 #define CTL_REBOOT 0x04u  /* reboot from flash slot 0 */
 #define CTL_SD     0x08u  /* the SD card is the core's: stays 1 once written,
                            * and reads 0 in a build that never gives it */
+
+#define CTL_NOTE   0x10u  /* overlay shown, and the core keeps its input */
+
+#define DL_UP      0x02u  /* the port reads the core's memory. It changes only
+                           * while bit 0 is 0 */
+#define DL_BYTE    (((volatile uint8_t *)&DL_DATA)[1])   /* the byte that was asked for */
+#define DL_BUSY    0x01u
+#define DL_CHANGED 0x02u
 
 #define SPI_FAST  0x02u
 #define SPI_CARD1 0x04u
@@ -151,6 +163,34 @@ int default_game(uint32_t folder, char name[11]);
 /* the first cluster and the size of the file with that short name in the
  * folder; returns 0 when there is none */
 int file_find(uint32_t folder, const char name[11], uint32_t *cluster, uint32_t *size);
+#endif
+
+#ifdef SAVE
+/* the file with the core's memory, for the game or file that is loaded */
+#define SAVE_INDEX 253u
+extern uint32_t save_size;            /* in bytes, or 0 when the core saves nothing */
+
+/* Finds the file of the game with that short name (its first 8 characters)
+ * in the folder, and sends it to the core through the download port. No file,
+ * or one of another size, is no error: the core keeps its empty memory.
+ * Returns 0 when there is a file and it cannot be read: it must stay as it is
+ * then, and save_write must not be called. */
+int save_read(uint32_t folder, const char *name);
+
+/* 1 when the core's memory has changed since the last save_clear or
+ * save_write started */
+int save_changed(void);
+void save_clear(void);
+
+/* reads the core's memory and writes it to the file: the sectors that differ,
+ * or a new file. Returns 0 on an error. */
+int save_write(void);
+extern uint32_t save_keys;            /* the inputs seen during save_write */
+
+#ifdef FILES
+/* the short name in the folder entry of a row; returns 0 on a read error */
+int row_name(const struct row *r, char name[8]);
+#endif
 #endif
 
 /* takes the core's shell.cfg (len bytes at cfg) and the core's folder */

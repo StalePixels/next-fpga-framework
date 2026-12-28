@@ -8,13 +8,19 @@
  * There are two programs. The one for the game list lists and loads game
  * files (.ncr), and reads and writes each game's DIP switch settings file.
  * The one for the file picker, compiled with FILES defined, lists the card's
- * folders and loads a plain file.
+ * folders and loads a plain file. Each has a second build, with SAVE defined,
+ * which also keeps a memory of the core in a file for each game.
  *
  * In a build that gives the SD card to the core, the card goes to it after
  * shell.cfg, and the HUD has no list.
  */
 
 #include "mcu.h"
+
+/* the programs that write to the card */
+#if !defined(FILES) || defined(SAVE)
+#define WRITES
+#endif
 
 #define S_SCANDOUBLER 0x01u
 #define S_60HZ        0x02u
@@ -53,7 +59,8 @@ static uint32_t clusters;             /* the volume's size */
 #ifdef FILES
 static uint32_t root;                 /* the root folder */
 static uint32_t buf_lba;              /* the sector that buf holds, or 0 */
-#else
+#endif
+#ifdef WRITES
 static uint32_t fat_size, fsinfo_lba;
 static uint8_t fat_count;
 #endif
@@ -219,10 +226,13 @@ static int read_sector(uint32_t lba)
 #endif
 }
 
-#ifndef FILES
+#ifdef WRITES
 static int write_sector(uint32_t lba)
 {
     int i, ok = 0;
+#ifdef FILES
+    buf_lba = 0;
+#endif
     if (block_cmd(24, lba) == 0) {
         spi(0xff);
         spi(0xfe);
@@ -231,6 +241,10 @@ static int write_sector(uint32_t lba)
         ok = (receive(3) & 0x1f) == 0x05 && wait_for(0xff, MS(500));   /* busy while it writes */
     }
     deselect();
+#ifdef FILES
+    if (ok)
+        buf_lba = lba;
+#endif
     return ok;
 }
 #endif
@@ -262,7 +276,8 @@ static uint32_t fat_init(void)
         clusters >>= 1;
 #ifdef FILES
     root = U32(buf + 44);
-#else
+#endif
+#ifdef WRITES
     fat_count = buf[16];
     fat_size = size;
     fsinfo_lba = part + U16(buf + 48);
@@ -553,32 +568,59 @@ int dip_read(uint32_t folder, const struct game *g, uint8_t *bytes, uint32_t n)
     return 1;
 }
 
+#endif
+
+#ifdef WRITES
+/* writes buf, the FAT's sector with the entry of cluster c, to every FAT copy:
+ * copies of them, size sectors each */
+static int fat_write(uint32_t c, uint32_t copies, uint32_t size)
+{
+    uint32_t lba = fat_lba + (c >> 7);
+    for (; copies; copies--, lba += size)
+        if (!write_sector(lba))
+            return 0;
+    return 1;
+}
+
 /* FSInfo, in buf; 0 when it is not valid */
 static int read_fsinfo(void)
 {
     return read_sector(fsinfo_lba) && U32(buf) == 0x41615252u && U32(buf + 484) == 0x61417272u;
 }
 
-/* takes the first free cluster from the FSInfo hint on, and marks it as a
- * one-cluster file in every FAT copy. FSInfo then gets the free cluster
- * count 0xFFFFFFFF (unknown) and the hint moves past the cluster. Returns 0
- * when there is no free cluster: the FAT can have entries past the volume's
- * last cluster, which are not taken. */
-static uint32_t fat_alloc(void)
+#ifdef SAVE
+static uint8_t card_full;             /* a search found no free cluster */
+#endif
+
+/* takes the first free cluster from the FSInfo hint on, and gives it the FAT
+ * entry next in every FAT copy: FILE_END, or the cluster that comes after it in
+ * the file. FSInfo then gets the free cluster count 0xFFFFFFFF (unknown) and
+ * the hint moves past the cluster. Returns 0 when there is no free cluster: the
+ * FAT can have entries past the volume's last cluster, which are not taken.
+ * With SAVE the search goes on from the first cluster after the last one. */
+#define FILE_END 0x0fffffffu
+static uint32_t fat_alloc(uint32_t next)
 {
-    uint32_t c = 2, lba, f;
+    uint32_t c = 2;
     word *e;
     if (read_fsinfo() && valid(U32(buf + 492)))
         c = U32(buf + 492);
+#ifdef SAVE
+    uint32_t left;
+    for (e = 0, left = clusters; left; left--, c++, e++) {
+        if (!valid(c)) {
+            c = 2;
+            e = 0;
+        }
+#else
     for (e = 0; valid(c); c++, e++) {
+#endif
         if ((!e || !(c & 127)) && !(e = fat_entry(c)))
             return 0;
         if ((*e & 0x0fffffffu) == 0) {
-            *e = 0x0fffffffu;
-            lba = fat_lba + (c >> 7);
-            for (f = fat_count; f; f--, lba += fat_size)
-                if (!write_sector(lba))
-                    return 0;
+            *e = next;
+            if (!fat_write(c, fat_count, fat_size))
+                return 0;
             if (read_fsinfo()) {
                 U32(buf + 488) = 0xffffffffu;
                 U32(buf + 492) = c + 1;
@@ -588,9 +630,35 @@ static uint32_t fat_alloc(void)
             return c;
         }
     }
+#ifdef SAVE
+    card_full = 1;
+#endif
     return 0;
 }
 
+/* writes the folder entry d, in the sector at lba, for a file of n bytes in
+ * the cluster chain from c on. d is in buf. */
+static int entry_write(uint8_t *d, uint32_t lba, const char *name, uint32_t c, uint32_t n)
+{
+    int i;
+    if (!read_sector(lba))
+        return 0;
+    for (i = 0; i < 32; i++)
+        d[i] = i < 11 ? (uint8_t)name[i] : 0;
+    d[11] = 0x20;                     /* archive */
+    d[16] = d[18] = d[24] = 0x21;     /* created and written 1980-01-01 */
+    U16(d + 20) = (uint16_t)(c >> 16);
+    U16(d + 26) = (uint16_t)c;
+#ifdef SAVE
+    U32(d + 28) = n;
+#else
+    d[28] = (uint8_t)n;
+#endif
+    return write_sector(lba);
+}
+#endif
+
+#ifndef FILES
 int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint32_t n)
 {
     uint8_t *d = find(folder, g->dip);
@@ -600,20 +668,11 @@ int dip_write(uint32_t folder, const struct game *g, const uint8_t *bytes, uint3
     else if (!(d = find(folder, 0)))  /* no such file: a free entry for it */
         return 0;
     lba = walk_lba;
-    if (!valid(c) && (c = fat_alloc()) == 0)
+    if (!valid(c) && (c = fat_alloc(FILE_END)) == 0)
         return 0;
     for (i = 0; i < 512; i++)
         buf[i] = i < n ? bytes[i] : 0;
-    if (!write_sector(cluster_lba(c)) || !read_sector(lba))
-        return 0;
-    for (i = 0; i < 32; i++)
-        d[i] = i < 11 ? (uint8_t)g->dip[i] : 0;
-    d[11] = 0x20;                     /* archive */
-    d[16] = d[18] = d[24] = 0x21;     /* created and written 1980-01-01 */
-    U16(d + 20) = (uint16_t)(c >> 16);
-    U16(d + 26) = (uint16_t)c;
-    d[28] = (uint8_t)n;
-    return write_sector(lba);
+    return write_sector(cluster_lba(c)) && entry_write(d, lba, g->dip, c, n);
 }
 
 #else
@@ -820,11 +879,13 @@ int folder_part(uint32_t dir, const struct row *edge, struct part *p)
     }
     return walk_lba != CHAIN_ERROR;
 }
+#endif
 
+#if defined(FILES) || defined(SAVE)
 /* The clusters that follow each other on the card are one piece, and one
  * read. After the last cluster the chain must end: one that does not is
  * followed for as long as it takes to know that it has no loop. */
-static int load(uint32_t c, uint32_t size)
+static int chain_load(uint32_t c, uint32_t size)
 {
     uint32_t bytes = spc << 9, first, last, n, more;
     int ok;
@@ -859,18 +920,187 @@ static int load(uint32_t c, uint32_t size)
     return LOAD_OK;
 }
 
-int file_load(uint32_t cluster, uint32_t size)
+/* loads a file that need not be contiguous through the download port */
+static int port_load(uint32_t index, uint32_t cluster, uint32_t size)
 {
     int result = LOAD_BAD_FILE;
     if (size) {
         chain_start(cluster);
-        DL_CTRL = 0;
-        DL_CTRL = 1;
+        DL_CTRL = index << 8;
+        DL_CTRL = index << 8 | 1u;
         DL_ADDR = 0u - 1u;
-        result = load(cluster, size);
-        DL_CTRL = 0;
+        result = chain_load(cluster, size);
+        DL_CTRL = index << 8;
     }
     return result;
+}
+#endif
+
+#ifdef FILES
+int file_load(uint32_t cluster, uint32_t size) { return port_load(0, cluster, size); }
+#endif
+
+#ifdef SAVE
+/* The file with the core's memory: <the game file's short name>.SAV, in the
+ * game file's folder. A file of the right size keeps its clusters, and only
+ * its sectors that differ are written. A new file, or one in the place of a
+ * file of another size, comes in this order:
+ *
+ *   its clusters in the FAT, then its data, then its folder entry, then the
+ *   old file's clusters are free
+ *
+ * so the folder never has an entry for clusters that are free or that hold
+ * other data. A power cut on the way leaves clusters that no file has. */
+
+#define UPLOAD (SAVE_INDEX << 8 | DL_UP)
+
+uint32_t save_size, save_keys;
+static uint32_t save_folder, save_cluster;   /* the file's first cluster, or 0
+                                              * with no file of the right size */
+static char save_name[11];
+
+int save_changed(void) { return DL_DATA & DL_CHANGED; }
+
+/* the core side forgets its mark when an upload starts */
+void save_clear(void)
+{
+    DL_CTRL = UPLOAD;
+    DL_CTRL = UPLOAD | 1u;
+    DL_CTRL = UPLOAD;
+}
+
+#ifdef FILES
+int row_name(const struct row *r, char name[8])
+{
+    if (!read_sector(r->lba))
+        return 0;
+    memcpy(name, buf + (r->entry << 5), 8);
+    return 1;
+}
+#endif
+
+int save_read(uint32_t folder, const char *name)
+{
+    const uint8_t *d;
+    save_folder = folder;
+    save_cluster = 0;
+    memcpy(save_name, name, 8);
+    save_name[8] = 'S';
+    save_name[9] = 'A';
+    save_name[10] = 'V';
+    save_clear();
+    d = find(folder, save_name);
+    if (!d)
+        return walk_lba != CHAIN_ERROR;
+    if (d[11] & 0x18)                 /* a directory or the volume label */
+        return 0;
+    if (U32(d + 28) == save_size) {
+        uint32_t c = entry_cluster(d);
+        if (port_load(SAVE_INDEX, c, save_size) != LOAD_OK)
+            return 0;
+        save_cluster = c;
+    }
+    return 1;
+}
+
+/* waits until the core takes a request that it did not take at once */
+static int upload_wait(void)
+{
+    uint32_t t = TIMER;
+    while (DL_DATA & DL_BUSY)
+        if (TIMER - t > MS(500))
+            return 0;
+    return 1;
+}
+
+/* the core's memory to the sectors of the chain from c on that differ */
+static int save_sectors(uint32_t c)
+{
+    uint32_t left = save_size, sector = 0, lba, differ;
+    uint8_t *p, *end;
+    chain_start(c);
+    DL_ADDR = 0u - 1u;
+    for (; left; left -= (uint32_t)(end - buf), sector++) {
+        uint32_t s = sector & (spc - 1u);
+        if (!s && sector)
+            c = chain_next(c);
+        lba = cluster_lba(c) + s;
+        if (!valid(c) || !read_sector(lba))
+            return 0;
+        save_keys |= INPUT;
+        differ = 0;
+        p = buf;
+        end = buf + (left < 512 ? left : 512);
+        do {
+            uint32_t v;
+            DL_DATA = 0;
+            if (DL_DATA & DL_BUSY && !upload_wait())
+                return 0;
+            v = DL_BYTE;
+            differ |= v ^ *p;
+            *p++ = (uint8_t)v;
+        } while (p != end);
+        if (differ && !write_sector(lba))
+            return 0;
+    }
+    return 1;
+}
+
+static void chain_free(uint32_t c)
+{
+    word *e;
+    uint32_t next;
+    for (; valid(c) && (e = fat_entry(c)) != 0; c = next) {
+        next = *e & 0x0fffffffu;
+        *e = 0;
+        if (!fat_write(c, fat_count, fat_size))
+            return;
+    }
+}
+
+/* a new file, its clusters taken from the last one to the first */
+static int save_create(void)
+{
+    uint32_t c = FILE_END, old = 0, lba, n, at;
+    const uint8_t *d;
+    if (card_full)
+        return 0;
+    d = find(save_folder, save_name);
+    if (d)
+        old = entry_cluster(d);
+    else if (walk_lba == CHAIN_ERROR || !find(save_folder, 0))
+        return 0;
+    lba = walk_lba;
+    at = ((walk_n - 1) & 15) << 5;
+    for (n = 0; n < save_size; n += spc << 9) {
+        uint32_t next = c;
+        c = fat_alloc(next);
+        if (!c) {
+            chain_free(next);
+            return 0;
+        }
+    }
+    if (!save_sectors(c)) {
+        chain_free(c);
+        return 0;
+    }
+    /* after an error here the entry can be on the card all the same, so the
+     * clusters stay taken */
+    if (!entry_write(buf + at, lba, save_name, c, save_size))
+        return 0;
+    save_cluster = c;
+    chain_free(old);
+    return 1;
+}
+
+int save_write(void)
+{
+    int ok;
+    DL_CTRL = UPLOAD;
+    DL_CTRL = UPLOAD | 1u;            /* a change from here on counts as a new one */
+    ok = save_cluster ? save_sectors(save_cluster) : save_create();
+    DL_CTRL = UPLOAD;
+    return ok;
 }
 #endif
 

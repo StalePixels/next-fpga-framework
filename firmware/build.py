@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 # StalePixels FPGA Framework: microcontroller program build
 # SPDX-License-Identifier: MPL-2.0
-"""Builds the microcontroller's two programs and writes each as the initial
-contents of the microcontroller's RAM, in shell/common/. The package in both
-files is shell_mcu_program_pkg, and a build of the shell uses one of them:
+"""Builds the microcontroller's programs and writes each as the initial
+contents of the microcontroller's RAM, in shell/common/. The package in all
+the files is shell_mcu_program_pkg, and a build of the shell uses one of them:
 
     shell_mcu_program_pkg.vhd        the game list and the DIP switches
     shell_mcu_program_files_pkg.vhd  the file picker (compiled with FILES)
+    shell_mcu_program_save_pkg.vhd, shell_mcu_program_files_save_pkg.vhd
+                                     the same two, which also save the core's
+                                     memory (compiled with SAVE)
 
 The HUD's tiles, from font.txt, go to shell_hud_font_pkg.vhd: the initial
-contents of the HUD's memory, for both programs.
+contents of the HUD's memory, for every program.
 
 The shell's version, shown in the HUD's About, comes from VERSION.
 
@@ -30,7 +33,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 COMMON = HERE.parent / "shell" / "common"
-PROGRAMS = {"shell_mcu_program_pkg.vhd": [], "shell_mcu_program_files_pkg.vhd": ["-DFILES"]}
+PROGRAMS = {"shell_mcu_program_pkg.vhd": [],
+            "shell_mcu_program_files_pkg.vhd": ["-DFILES"],
+            "shell_mcu_program_save_pkg.vhd": ["-DSAVE"],
+            "shell_mcu_program_files_save_pkg.vhd": ["-DFILES", "-DSAVE"]}
 VERSION = HERE.parent / "VERSION"
 SOURCES = ["start.S", "main.c", "hud.c"]
 RAM_BYTES = 16384

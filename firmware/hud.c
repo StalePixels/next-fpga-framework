@@ -38,6 +38,15 @@
  * switch and its choice (left and right, or select, change it), then Save
  * (apply and write the settings file), Exit (apply for this session) and
  * Cancel (discard the changes).
+ *
+ * A program compiled with SAVE keeps a memory of the core in a file for each
+ * game (save_read, save_write), for a core that asks for it (shell.cfg). The
+ * file goes to the core after the game, before the core leaves reset. The
+ * program writes it when the core's memory has changed and then not changed
+ * for SAVE_QUIET, or after SAVE_LATEST when the changes do not stop. A change
+ * that waits is written before the menu opens, and before a load, Reset core
+ * and Exit to Next. An error shows over the running game for a time, and
+ * again when the menu opens.
  */
 
 #include "mcu.h"
@@ -51,6 +60,7 @@
 #define CFG_GAMES        3
 #define CFG_FILES        4       /* the extension, 3 bytes */
 #define CFG_RATES        5       /* the core's two refresh rates in Hz */
+#define CFG_SAVE         6       /* the size of the core's memory that is saved, 2 bytes */
 
 /* attributes: ink bits 2..0, paper bits 5..3, bright bit 6, transparent
  * bit 7; colours as on the Spectrum */
@@ -200,6 +210,87 @@ static void message(const char *title, const char *t)
     text(t);
     screen = S_TEXT;
 }
+
+#ifdef SAVE
+#define SAVE_QUIET  MS(500)
+#define SAVE_LATEST MS(30000)
+#define NOTE_TIME   MS(4000)
+
+static uint8_t open_file;           /* the loaded game's file can be written */
+static uint8_t dirty;               /* the core's memory has changed since */
+static uint8_t failed;              /* the last read or write did not work */
+static uint8_t note;                /* the error is on the screen, without the menu */
+static uint32_t dirty_first, dirty_last, note_at;
+
+static void save_error(void)
+{
+    message(0, "Save error");
+    behind = S_MENU;
+}
+
+/* writes a change that waits, or that did not work the last time */
+static void save_now(void)
+{
+    if (open_file && (dirty || failed || save_changed())) {
+        dirty = 0;
+        failed = !save_write();
+    }
+}
+
+/* the same before something that the game does not come back from. Returns 0
+ * for a new error, which is then on the screen; the next time goes on. */
+static int save_first(void)
+{
+    uint32_t was = failed;
+    save_now();
+    if (!failed || was)
+        return 1;
+    save_error();
+    return 0;
+}
+
+/* after a load, with the core in reset: the memory of the game with that short
+ * name, or of none */
+static void save_open(uint32_t folder, const char *game)
+{
+    dirty = 0;
+    open_file = game && save_size && save_read(folder, game);
+    failed = game && save_size && !open_file;
+}
+
+/* Shows a new error over the game, which goes on: the menu does not open. */
+static void save_note(void)
+{
+    save_error();
+    note = 1;
+    note_at = TIMER;
+}
+
+/* once in each round of the main loop, with whether the menu is open. Returns
+ * DRIVE when it was pressed during a write. */
+static uint32_t save_poll(uint32_t open)
+{
+    uint32_t was = failed;
+    if (note && TIMER - note_at > NOTE_TIME)
+        note = 0;
+    if (!open_file)
+        return 0;
+    if (save_changed()) {
+        save_clear();
+        dirty_last = TIMER;
+        if (!dirty)
+            dirty_first = dirty_last;
+        dirty = 1;
+    }
+    if (!dirty || (TIMER - dirty_last < SAVE_QUIET && TIMER - dirty_first < SAVE_LATEST))
+        return 0;
+    save_keys = 0;
+    save_now();
+    if (failed && !was && !open)
+        save_note();
+    return save_keys & IN_DRIVE;
+}
+#endif
 
 #ifdef FILES
 /* row i of part, in the order they show */
@@ -530,6 +621,10 @@ void hud_cfg(const uint8_t *cfg, uint32_t len, uint32_t folder)
         else if (cfg[i] == CFG_GAMES)
             with_list = !(CONTROL & CTL_SD);
 #endif
+#ifdef SAVE
+        else if (cfg[i] == CFG_SAVE && n == 2)
+            save_size = d[0] | (uint32_t)d[1] << 8;
+#endif
         n += 2;
     }
 }
@@ -538,7 +633,9 @@ static uint32_t open, hold;         /* the menu is open; a load failed, so the c
                                      * stays in reset until one works */
 
 /* loads the chosen game, or the file at cluster */
-#ifdef FILES
+#if defined(FILES) && defined(SAVE)
+static void load(uint32_t cluster, uint32_t size, const char *game)   /* its short name */
+#elif defined(FILES)
 static void load(uint32_t cluster, uint32_t size)
 #else
 static void load(void)
@@ -546,24 +643,43 @@ static void load(void)
 {
     static const char errors[4][11] = { "", "Read error", "Bad file", "CRC error" };
     int result;
+#ifdef SAVE
+    if (!save_first())
+        return;
+#endif
     message(LIST_TITLE, "Loading");
     behind = S_LIST;
     CONTROL = CTL_OPEN | CTL_RESET;
+#ifdef SAVE
+    save_now();                     /* what the core did up to its reset */
+    save_open(0, 0);
+#endif
     RATE = 0;
 #ifdef FILES
     result = file_load(cluster, size);
+#ifdef SAVE
+    if (result == LOAD_OK)
+        save_open(folder_now, game);
+#endif
 #else
     switches = 0;
     result = ncr_load(&games[sel[S_LIST]]);
     if (result == LOAD_OK) {
         loaded = games[sel[S_LIST]];
         dip_setup();
+#ifdef SAVE
+        save_open(folder_now, loaded.dip);
+#endif
     }
     build_items();
 #endif
     open = hold = result != LOAD_OK;
     if (hold)
         message(LIST_TITLE, errors[result]);
+#ifdef SAVE
+    else if (failed)
+        save_note();
+#endif
 }
 
 /* reads the core's folder and shows the list */
@@ -630,10 +746,20 @@ static void menu_key(uint32_t pressed)
         show_first(S_DIPS);
 #endif
     } else if (item == ITEM_RESET) {
+#ifdef SAVE
+        if (!save_first())
+            return;
+#endif
         open = 0;
         CONTROL = CTL_RESET;
         wait(MS(20));
     } else if (item == ITEM_EXIT) {
+#ifdef SAVE
+        if (!save_first())
+            return;
+        CONTROL = CTL_OPEN | CTL_RESET;
+        save_now();
+#endif
         CONTROL = CTL_REBOOT;
         for (;;)
             ;
@@ -658,7 +784,11 @@ void hud_run(void)
 #ifdef FILES
         uint32_t cluster, size;
         if (named && file_find(folder_now, game, &cluster, &size))
+#ifdef SAVE
+            load(cluster, size, game);
+#else
             load(cluster, size);
+#endif
 #else
         for (s = 0; named && s < rows; s++) {
             for (in = 0; in < 8 && games[s].dip[in] == game[in]; in++)
@@ -676,20 +806,38 @@ void hud_run(void)
 #endif
     }
     for (;;) {
+#ifdef SAVE
+        uint32_t drive = save_poll(open);
+        CONTROL = (open ? CTL_OPEN : 0) | (hold ? CTL_RESET : 0) | (note ? CTL_NOTE : 0);
+#else
         CONTROL = (open ? CTL_OPEN : 0) | (hold ? CTL_RESET : 0);
+#endif
 
         /* an input counts when it reads the same twice, 10 ms apart */
         wait(MS(10));
         in = INPUT;
         stable = in & last;
+#ifdef SAVE
+        stable |= drive;
+#endif
         pressed = stable & ~held;
         held = stable;
         last = in;
 
         if (pressed & IN_DRIVE) {
             open = !open;
+#ifdef SAVE
+            note = 0;
+            if (open) {
+                save_now();
+                show_first(S_MENU);
+                if (failed)
+                    save_error();
+            }
+#else
             if (open)
                 show_first(S_MENU);
+#endif
             continue;
         }
         if (!open)
@@ -741,7 +889,17 @@ void hud_run(void)
                 show_part(r->kind == ROW_PARENT ? parent : r->cluster, PART_FIRST);
                 continue;
             }
+#ifdef SAVE
+            char game[8];
+            if (!row_name(r, game)) {
+                message(LIST_TITLE, "Read error");
+                behind = S_LIST;
+                continue;
+            }
+            load(r->cluster, r->size, game);
+#else
             load(r->cluster, r->size);
+#endif
 #else
             load();
 #endif
